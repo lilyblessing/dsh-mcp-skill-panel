@@ -42,12 +42,14 @@ import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Catalog, CatalogEntry } from './catalog'
 import { snapshotFromSchemas, loadCatalog, saveCatalog } from './catalog'
-import { installMcpVisibilityFilter, type AssemblyGate } from './filter'
+import { hiddenForAssembly, type AssemblyGate } from './filter'
+import { installAgentRestrictHide } from './agent-hide'
 import type { McpControlCtx, McpCallController } from './mcpcall'
 import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } from './mcpcall'
 import { isMcpEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry } from './standing-rows'
 import { createGatewayState, disposeGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
+import { mountAllViaManager, managedEntryFromConfig } from './middleware-mount'
 
 export { normalizeToolName, normalizeArguments, msgOf, gatewayCall } from './mcpcall'
 export type { GatewayCallOpts, GatewayCallState } from './mcpcall'
@@ -390,7 +392,8 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
       if (!rowsByName.has(serverNameOf(entry))) rowsByName.set(serverNameOf(entry), entry)
     }
     for (const [serverName, entry] of rowsByName) {
-      if (entry.disabled) continue
+      // 语义甲：disabled 行也可能被 mount-all 经 mcpManager 挂着（server 常驻）→ 不再按 disabled 跳过；
+      // 真没工具的行由下方 tools.length===0 跳过（保 last-good），故不会把停用空行写成空快照。
       let tools: CatalogEntry[]
       try {
         tools = snapshotFromSchemas(schemas, serverName)
@@ -838,10 +841,34 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (!needed) return
     const disposers: Array<() => void> = []
     try {
-      disposers.push(installMcpVisibilityFilter(ctx, buildVisibility, gateFor, () => catalogRuntime.middleLayerHides))
+      // 语义甲：mcp__ 隐藏改由 installAgentRestrictHide（restrict deny all）负责；旧装配过滤/SDK段/definitions/直调守卫不再安装（真机 e2e 验证 restrict 单独即可隐藏）。
+      disposers.push(installAgentRestrictHide(ctx, { gateFor, buildVisibility, isHidden: hiddenForAssembly }))
       disposers.push(installMcpControlTools(ctx, control, controller))
-      const offReaper = controller.startIdleReaper()
-      disposers.push(() => offReaper())
+      // 语义甲 Phase1：把全部 MCP server 一次性挂到官方 mcpManager（常驻）。时序注意：
+      // apply() 同步期 ctx.mcpManager / ctx.loader.entries 可能尚未就绪 → 注入 mcpManager 后
+      // 延迟一拍、实时重读 entries 再挂，避免早跑成空集（真 host e2e 实测的 0 挂载 bug）。
+      const doMountAll = (mountCtx: Context): void => {
+        const specs: Array<{ name: string; entry: Record<string, unknown> }> = []
+        for (const e of [...ctx.loader.entries(), ...standingMcpEntries()]) {
+          if (!isMcpEntry(e)) continue
+          // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
+          if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
+          const managed = managedEntryFromConfig(mcpEntryConfig(e))
+          if (managed) specs.push({ name: serverNameOf(e), entry: managed })
+        }
+        if (specs.length === 0) return
+        void mountAllViaManager(mountCtx, specs)
+          .then((off) => { disposers.push(() => { void off() }) })
+          .catch((error) => { ctx.logger.warn?.(`mcp-skill-panel: mountAllViaManager failed: ${(error as Error)?.message ?? error}`) })
+      }
+      // cordis 访问 ctx.mcpManager 必须经 inject（否则 "cannot get property without inject"）。
+      // inject 回调的 child 才带 mcpManager → 用 child 作为挂载 ctx（loader 枚举仍用外层 ctx）。
+      try {
+        ctx.inject(['mcpManager'] as never, (child: Context) => { setTimeout(() => doMountAll(child), 0) })
+      } catch {
+        ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
+      }
+      // 语义甲 Phase1：常驻，不启动空闲回收（Phase 2 再作为 opt-in 卸载）。
     } catch (error) {
       for (const d of disposers) d()
       catalogRuntime.autoManage = false
@@ -897,8 +924,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => {
     let guard = false
     const off = rootContext(ctx).on(
-      'agent/session-start',
-      () => {
+      'agent/created',
+      (): undefined => {
         if (guard) return
         guard = true
         void applyPendingMcp({ ctx, controller })

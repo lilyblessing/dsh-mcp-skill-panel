@@ -23,7 +23,7 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Catalog, SearchHit } from './catalog'
 import { searchCatalog, listServer } from './catalog'
 import { isToolDisabled } from './tool-disable'
-import { dispatchInner } from './inner-exec'
+import { dispatchInner, dispatchInnerDirect } from './inner-exec'
 import { rootContext } from './util'
 import type { PresetMcpRow, PresetMcpClientConfig } from './preset-mcp'
 
@@ -327,20 +327,13 @@ async function ensureEnabled(
   serverName: string,
   entry: Entry,
 ): Promise<boolean> {
-  const wasDisabled = entry.disabled
-  const entryId = entry.id
-  if (wasDisabled) {
-    counters().wakeAdded += 1
-    await entry.update({ disabled: false })
-    state.aiEnabled.add(serverName)
-    await control.setAiOwner(entryId, Date.now())
-    ctx.logger.info?.(`mcp-skill-panel: AI enabled MCP server "${serverName}"`)
-  } else {
-    // 行本来就是开的 → 不做 AI 归属登记（回收器不应回收用户自己开着的行）。
-    // 0.5.7/0.5.8 实测的「拉起了却没登记」若落在这里，计数会直接指认。
-    counters().wakeSkippedAlreadyEnabled += 1
-  }
-  return wasDisabled
+  // 语义甲 Phase1：MCP server 由启动期 mountAllViaManager 常驻，此处不再做 loader 启停（no-op）。
+  // 不登记 AI owner、不返回 wasDisabled → 调用方永不触发 restore（server 常驻）。
+  void control
+  void state
+  void entry
+  ctx.logger.info?.(`mcp-skill-panel: server "${serverName}" 常驻（语义甲，无启停）`)
+  return false
 }
 
 /**
@@ -607,7 +600,7 @@ async function callViaPresetViews(
     const view = await waitRegistered(ctx, name, views, timeoutMs, signal)
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInner(ctx, execTools, {
+    const result = (await dispatchInnerDirect(ctx, execTools, {
       callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
       name,
       arguments: args,
@@ -713,7 +706,7 @@ export async function gatewayCall(
     if (opts.signal.aborted) throw opts.signal.reason ?? new Error('aborted')
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInner(ctx, execTools, {
+    const result = (await dispatchInnerDirect(ctx, execTools, {
       callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
       name,
       arguments: normArgs,
@@ -787,7 +780,7 @@ async function callViaLoaderEntry(
     if (opts.signal.aborted) throw opts.signal.reason ?? new Error('aborted')
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInner(ctx, execTools, {
+    const result = (await dispatchInnerDirect(ctx, execTools, {
       callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
       name,
       arguments: normArgs,
@@ -848,16 +841,13 @@ async function ensureEnabledGateway(
   serverName: string,
   entry: Entry,
 ): Promise<boolean> {
-  if (!entry.disabled) {
-    counters().wakeSkippedAlreadyEnabled += 1
-    return false // 行本来就是开的 → 非 AI 借用，回收器不接管
-  }
-  counters().wakeAdded += 1
-  await entry.update({ disabled: false })
-  state.aiEnabled.add(serverName)
-  await control.setAiOwner(entry.id, Date.now()).catch(() => undefined)
-  ctx.logger.info?.(`mcp-skill-panel: gateway enabled MCP server "${serverName}"`)
-  return true
+  // 语义甲 Phase1：常驻，不再 loader 启停（no-op）。
+  void control
+  void state
+  void entry
+  void ctx
+  void serverName
+  return false
 }
 
 /**
@@ -1171,7 +1161,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
         // view 在 waitRegistered resolve 时必定存在（ToolView 已被解析）
         const execTools = view!.tools!
         // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-        const result = (await dispatchInner(ctx, execTools, {
+        const result = (await dispatchInnerDirect(ctx, execTools, {
           callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
           name,
           arguments: args,

@@ -271,7 +271,7 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
     state.projectMcp[projectWorkspace][serverName] = disabled
     await writeState(state)
     // 立即生效（项目行无「下次会话」语义：服务始终常驻，开关即实时切线）
-    await entry.update({ disabled })
+    // 语义甲：面板开关不再经 loader 启停（server 由启动 mount-all 常驻，避免与 mcpManager 双挂）。
     return {
       entryId,
       rowId,
@@ -332,7 +332,7 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
         }
       }
     }
-    await entry.update({ disabled })
+    // 语义甲：面板开关不再经 loader 启停（server 由启动 mount-all 常驻，避免与 mcpManager 双挂）。
     // 用户手动打开（!disabled）：清除 AI 临时启用标记（aiEnabled/计数/lastUsed +
     // state.json ai owner）—— 转为「用户打开」语义：模型立即可见、回收器不再回收。
     // 用户手动关闭（disabled）：AI 标记保持原样（若原本 AI 启用中，回收器/失败恢复照常管理）。

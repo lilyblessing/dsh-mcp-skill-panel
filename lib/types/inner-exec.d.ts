@@ -70,3 +70,9 @@ export interface DispatchInnerOptions {
  * @param input - 单次派发输入（callId/name/arguments/agent/signal[/parent/rootCallId]）。
  */
 export declare function dispatchInner(ctx: unknown, fallback: InnerExecFallback | undefined, input: InnerExecInput, options?: DispatchInnerOptions): Promise<unknown>;
+/**
+ * 方案 D 直派：在给定 tools（视图作用域的 ToolsService）上用**无 agent / 无 parent** 的批量 execute 派发一次调用。
+ * 绕开 per-agent restrict 与 Auto-Review 的 PTC-start 校验（pre-execute 里 agent===undefined → AR 走 next() 跳过）。
+ * 忽略 input.agent / input.parent（D 路径不传）；只取 callId/name/arguments/signal。
+ */
+export declare function dispatchInnerDirect(_ctx: unknown, fallback: InnerExecFallback | undefined, input: InnerExecInput): Promise<unknown>;

@@ -129,7 +129,7 @@ function hiddenByServerVisibility(name: string, visibility: ReadonlyMap<string, 
  *
  * 放行顺序：非 mcp__ → L1 loader → 控制工具 → gate 未开 → 可见（或 hideAll）。
  */
-function hiddenForAssembly(
+export function hiddenForAssembly(
   name: string,
   gate: AssemblyGate,
   visibility: ReadonlyMap<string, boolean>,

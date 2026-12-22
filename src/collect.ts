@@ -121,8 +121,8 @@ export function getSchemasView(
   const hit = caches.schemasCache.get(key)
   if (hit && now - hit.at < ttlMs) return hit.schemas
   const schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> = scopeKey
-    ? ctx.tools.schemas(scopeKey as Parameters<typeof ctx.tools.schemas>[0])
-    : ctx.tools.schemas()
+    ? ctx.tools.getAll(scopeKey as Parameters<typeof ctx.tools.getAll>[0]).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
+    : ctx.tools.getAll().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
   caches.schemasCache.set(key, { at: now, schemas })
   return schemas
 }

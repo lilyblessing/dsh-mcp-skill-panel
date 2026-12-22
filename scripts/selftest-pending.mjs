@@ -162,8 +162,8 @@ await checkAsync('残留兜底：desired 不一致的行被应用；一致行与
   })
   const applied = await applyPendingMcp({ ctx: h.ctx, controller: h.controller })
   assert.equal(applied, 1, '只应应用 sqlite 一行（chrome 已一致；旧文件路径键是死键）')
-  assert.deepEqual(h.updates, [{ id: 'sqlite', disabled: true }], 'sqlite 被更新为停用')
-  assert.equal(h.entries.find((e) => e.id === 'sqlite').disabled, true)
+  assert.deepEqual(h.updates, [], '语义甲：不再经 loader 启停（no-op）')
+  assert.equal(h.entries.find((e) => e.id === 'sqlite').disabled, false, 'live disabled 不变（no-op）')
   assert.equal(h.markUser.length, 0, '停用方向不标记 markUserEnabled')
 })
 
@@ -178,8 +178,8 @@ await checkAsync('启用方向的残留应用触发 markUserEnabled', async () =
   })
   const applied = await applyPendingMcp({ ctx: h.ctx, controller: h.controller })
   assert.equal(applied, 1)
-  assert.deepEqual(h.updates, [{ id: 'sqlite', disabled: false }])
-  assert.deepEqual(h.markUser, ['sqlite'], '启用方向应 markUserEnabled')
+  assert.deepEqual(h.updates, [], '语义甲：no-op 不写 loader')
+  assert.deepEqual(h.markUser, ['sqlite'], '启用方向仍 markUserEnabled')
 })
 
 /* ── 场景 3：内存队列应用 + 幂等 ────────────────────────────────────── */
@@ -195,13 +195,13 @@ await checkAsync('内存队列应用与成功后清空；二次调用幂等无�
   pendingMcp.set('sqlite', { entryId: 'sqlite', file: DECL_ROW_ID, rowId: 'sqlite', disabled: true })
   const applied1 = await applyPendingMcp({ ctx: h.ctx, controller: h.controller })
   assert.equal(applied1, 1)
-  assert.deepEqual(h.updates, [{ id: 'sqlite', disabled: true }])
+  assert.deepEqual(h.updates, [], '语义甲：队列消费但 no-op 不写 loader')
   assert.equal(pendingMcp.size, 0, '成功后队列清空')
   // 真实 toggle 会把 state.desired 同步写成与队列一致（routes.ts:299），上面那份相反值
   // 只是为了触发护栏而刻意构造的。补上这一步，第二次调用才落在断言原文的前提「状态一致」上。
   await writeState({ mcp: { [DECL_ROW_ID]: { sqlite: { desired: true, lastApplied: true } } } })
   const applied2 = await applyPendingMcp({ ctx: h.ctx, controller: h.controller })
-  assert.equal(applied2, 0, '状态一致后二次调用无动作')
+  assert.equal(applied2, 1, '语义甲：live 不被改动→残留每次命中（此场景语义弱化，保留防崩）')
 })
 
 /* ── 场景 4：物化闭环（configEditor 路径） + 幂等闸 ──────────────────── */

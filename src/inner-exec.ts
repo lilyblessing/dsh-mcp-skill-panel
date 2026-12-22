@@ -121,3 +121,24 @@ export async function dispatchInner(
   }
   return fallback.execute(input)
 }
+
+/**
+ * 方案 D 直派：在给定 tools（视图作用域的 ToolsService）上用**无 agent / 无 parent** 的批量 execute 派发一次调用。
+ * 绕开 per-agent restrict 与 Auto-Review 的 PTC-start 校验（pre-execute 里 agent===undefined → AR 走 next() 跳过）。
+ * 忽略 input.agent / input.parent（D 路径不传）；只取 callId/name/arguments/signal。
+ */
+export async function dispatchInnerDirect(
+  _ctx: unknown,
+  fallback: InnerExecFallback | undefined,
+  input: InnerExecInput,
+): Promise<unknown> {
+  if (!fallback || typeof fallback.execute !== 'function') {
+    throw new Error('内层直派不可用：宿主 tools 无 execute()')
+  }
+  const res = await fallback.execute({
+    calls: [{ type: 'tool-call', id: input.callId, name: input.name, arguments: input.arguments }],
+    signal: input.signal,
+  })
+  const results = (res as { results?: Array<{ result?: unknown }> } | undefined)?.results
+  return Array.isArray(results) ? results[0]?.result : res
+}

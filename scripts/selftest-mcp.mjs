@@ -1143,7 +1143,7 @@ await checkAsync('gatewayCall：JSON 字符串 arguments 归一化下沉（WARN-
   let seen = null
   const { ctx, control, state } = makeGatewayHarness(
     { rowId: 'mcp-filesystem', serverName: 'filesystem', transport: 'stdio', disabled: false, running: true },
-    { get: () => ({}), execute: async (exec) => { seen = exec.arguments; return { content: [{ type: 'text', text: 'ok' }] } } },
+    { get: () => ({}), execute: async (exec) => { seen = exec.calls?.[0]?.arguments ?? exec.arguments; return { content: [{ type: 'text', text: 'ok' }] } } },
   )
   const out = await index.gatewayCall(ctx, control, state, 'filesystem', 'read_text_file', '{"path": "README.md"}', { signal: AbortSignal.timeout(5000), agent: undefined })
   assert.equal(out, 'ok')
@@ -1287,7 +1287,8 @@ await checkAsync('gatewayCall：loader行禁用时ensureEnabled开启后执行�
   const state = { refCounts: new Map(), lastUsed: new Map(), aiEnabled: new Set() }
   const out = await index.gatewayCall(ctx, control, state, 'proj2', 'do_thing', {}, { signal: AbortSignal.timeout(5000), agent: undefined })
   assert.equal(out, 'opened')
-  assert.deepEqual(updated, { disabled: false })
+  assert.equal(updated, null, '语义甲：ensureEnabledGateway no-op，不再回写 loader disabled')
+
 })
 
 check('checkChildVisible：恒为双工具才 PASS', () => {

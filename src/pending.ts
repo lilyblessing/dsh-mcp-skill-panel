@@ -71,7 +71,7 @@ export async function applyPendingMcp(deps: PendingDeps): Promise<number> {
         pendingMcp.delete(entryId)
         continue
       }
-      await entry.update({ disabled: pending.disabled })
+      // 语义甲：常驻，下次会话不再经 loader 启停（no-op）。
       if (!pending.disabled && deps.controller) {
         deps.controller.markUserEnabled(serverNameOf(entry))
       }
@@ -125,7 +125,7 @@ async function applyStateResidue(
       if (queuedIds.has(liveId) || (liveRowId.length > 0 && queuedIds.has(liveRowId))) continue
       if (rowState.desired === entry.disabled) continue
       try {
-        await entry.update({ disabled: rowState.desired })
+        // 语义甲：常驻，残留兜底不再经 loader 启停（no-op）。
         if (!rowState.desired && deps.controller) {
           deps.controller.markUserEnabled(serverNameOf(entry))
         }

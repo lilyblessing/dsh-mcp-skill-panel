@@ -339,7 +339,7 @@ export function installProjectMcp(ctx: Context): () => void {
   const disposers: Array<() => void> = []
   disposers.push(
     ctx.effect(() => {
-      const off = rootContext(ctx).on('agent/session-start', (payload: { agent?: { session?: { header?: { cwd?: unknown } } } }) => {
+      const off = rootContext(ctx).on('agent/created', (payload: { agent?: { session?: { header?: { cwd?: unknown } } } }): undefined => {
         const cwd = payload?.agent?.session?.header?.cwd
         if (typeof cwd !== 'string' || cwd.length === 0) return
         void ensureWorkspace(ctx, cwd).catch((error) => {

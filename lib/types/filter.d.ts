@@ -83,6 +83,14 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+/**
+ * 「该工具对这次装配是否隐藏」的**唯一判定核心**：装配过滤、SDK 段遮蔽（A）、
+ * definitions 遮蔽（B′）、直调守卫（T2′）四处共用，保证「提示词里看不到的，
+ * 也调不到」不随实现分叉。
+ *
+ * 放行顺序：非 mcp__ → L1 loader → 控制工具 → gate 未开 → 可见（或 hideAll）。
+ */
+export declare function hiddenForAssembly(name: string, gate: AssemblyGate, visibility: ReadonlyMap<string, boolean>): boolean;
 /** 一次装配的中间层判定：是否生效 + 是否隐藏全部 MCP server。 */
 export interface AssemblyGate {
     on: boolean;

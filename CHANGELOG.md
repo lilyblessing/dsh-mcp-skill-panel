@@ -2,6 +2,15 @@
 
 > 本文件由 README.md「📋 变更日志」章节迁出（2026-10-19 README 重构），历史条目原样保留。
 
+## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
+
+- 🚀 **连接层改官方 `mcpManager`**：启动时 `mountAllViaManager` 把所有 MCP server（含默认停用的 loader 行，跳过 `projmcp-*` 项目行）一次性挂到官方 `ctx.mcpManager` 常驻；`ensureEnabled`/`ensureEnabledGateway` 改 no-op，删除空闲回收器与面板/下次会话的 `entry.update({disabled})` 启停（避免与 mcpManager 双挂）。
+- 🕳 **隐藏层改官方 `restrict`**：`installAgentRestrictHide` 对每个 agent `restrict({deny: 全部 mcp__})`；旧 `installMcpVisibilityFilter`（装配过滤/T1/B′/A/T2′）停用——真机验证 restrict 单独即可让模型看不到也调不到 `mcp__*`。
+- 📸 **catalog 快照覆盖常驻 server**：`snapshotEnabled` 不再跳过 disabled 行，配合 `tools/change` 防抖重采，被挂载 server 的 tools 进 catalog，`dsh_mcp_search` 可检索命中（渐进披露闭环）。
+- 🧩 **适配 `@deepseek-ai/dsh-scope` ^0.3.0-rc.1**（peer 放宽）；新增 `src/middleware-mount.ts` / `src/agent-hide.ts` / `src/option-d-core.ts`；`dispatchInnerDirect` 用 0.3.0 批量 `execute`。
+- ✅ **真机 e2e（DSH 0.3.0-rc.4 + 真 MCP stdio server + mimo-v2.6-flash）**：模型 `dsh_mcp_search`→命中整 schema→`dsh_mcp_call`→真实工具返回；服务端无 agent 直派、工具永不进模型列表（零上下文抖动）。selftest 全绿（rowconfig / mcp 117 / pending 6 / inner）。
+- ⚠️ **未做/后续**：Phase 2 闲置卸载（opt-in）；`filter.ts` 中已停用的 `installMcpVisibilityFilter` 死代码待清理。
+
 ## 0.7.0（未发布）
 
 - 🕳 **PTC 真隐藏（DSH `0.2.3-alpha.2`）**：`tools:sdk` 段改由 `system-prompt/assemble` 用官方 `renderToolsSdk` 重渲染（**A**，canary 逐字节校验、不符即 fail-open）；同时遮蔽 `ctx.tools.definitions`（**B′**，只对真 Agent 视图生效 —— 面板采集走 opaque scope key，误过滤会断 catalog），让 SDK 段 / native header / run_code bindings 同源隐藏，而 `executable()` 不受影响；`tools/pre-execute` 守卫改为按 callId 判别（**T2′**：`:ptc:` 程序内直调与 native 顶层直调拦截，`mcp-call-*` 内层派发放行）；`mcp-resource-servers` 段按同一 gate/可见性重渲染（**A-2**，借用窗口不再泄漏 server 名）。实测：`mcp__` 声明 20→0、system message 89,180→42,416 字符，借用窗口 `tools:sdk` 零 delta。
