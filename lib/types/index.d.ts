@@ -88,6 +88,8 @@ export interface Config {
     autoManage?: boolean;
     /** 保活回收窗口（ms）。默认 30_000。 */
     keepAliveMs?: number;
+    /** 语义甲 Phase2：闲置卸载（opt-in）。true 时 idle>keepAliveMs 的 server 从 mcpManager 卸载，调用时重挂。默认 false（常驻）。 */
+    idleUnload?: boolean;
     /** mcp_search 缺省 top-K。默认 8（P3 网关定稿；线3 bench 平均 tok 最小拐点）。 */
     searchLimitDefault?: number;
     /** mcp_search top-K 上限。默认 10。 */

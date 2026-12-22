@@ -9,7 +9,9 @@
 - 📸 **catalog 快照覆盖常驻 server**：`snapshotEnabled` 不再跳过 disabled 行，配合 `tools/change` 防抖重采，被挂载 server 的 tools 进 catalog，`dsh_mcp_search` 可检索命中（渐进披露闭环）。
 - 🧩 **适配 `@deepseek-ai/dsh-scope` ^0.3.0-rc.1**（peer 放宽）；新增 `src/middleware-mount.ts` / `src/agent-hide.ts` / `src/option-d-core.ts`；`dispatchInnerDirect` 用 0.3.0 批量 `execute`。
 - ✅ **真机 e2e（DSH 0.3.0-rc.4 + 真 MCP stdio server + mimo-v2.6-flash）**：模型 `dsh_mcp_search`→命中整 schema→`dsh_mcp_call`→真实工具返回；服务端无 agent 直派、工具永不进模型列表（零上下文抖动）。selftest 全绿（rowconfig / mcp 117 / pending 6 / inner）。
-- ⚠️ **未做/后续**：Phase 2 闲置卸载（opt-in）；`filter.ts` 中已停用的 `installMcpVisibilityFilter` 死代码待清理。
+- 🧹 **Phase 2 闲置卸载（opt-in）**：`config.idleUnload`（默认 false = 常驻，行为与 Phase1 一致）；开启后 idle > `keepAliveMs` 的 server 经 `mcpManager.dispose` 卸载、`dsh_mcp_call` 调用前经 `mountServer` 自动重挂（reaper 候选集改用 `lastUsed`、动作改 dispose）。**opt-in 路径需 soak 测试后再启用**。
+- 🧹 **清理死代码**：`src/option-d-core.ts`（无人引用的原型）移入 `.backup-deleted`。
+- ⚠️ **后续**：旧 `filter.ts` 遮蔽子系统（`installMcpVisibilityFilter` 等，已 inert）完整移除（牵涉 `/debug` + 2 个 selftest）。
 
 ## 0.7.0（未发布）
 

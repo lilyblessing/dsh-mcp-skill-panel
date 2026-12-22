@@ -19,6 +19,14 @@ export function managedEntryFromConfig(cfg: unknown): Record<string, unknown> | 
 
 export interface MountSpec { name: string; entry: Record<string, unknown> }
 
+/** 语义甲 Phase2：单 server 挂载，返回其 dispose（供闲置卸载 + 重挂）。 */
+export async function mountOneServer(ctx: Context, name: string, entry: Record<string, unknown>): Promise<() => unknown> {
+  const mgr = (ctx as unknown as { mcpManager?: ManagerLike }).mcpManager
+  if (!mgr) throw new Error('mcpManager 不可用')
+  const d = await mgr.register(name, entry)
+  return typeof d === 'function' ? (d as () => unknown) : () => {}
+}
+
 interface ManagerLike { register(name: string, entry: unknown): Promise<() => void> | (() => void) }
 
 /** 批量挂载；返回一次性卸载器（逆序 dispose）。单个失败不影响其它 server。 */

@@ -49,6 +49,10 @@ export type PresetMcpRowInfo = PresetMcpRow;
 export interface McpControlCtx {
     /** 空闲回收窗口（ms）。 */
     keepAliveMs: number;
+    /** 语义甲 Phase2（opt-in）：调用前重挂已卸载的 server；缺省=no-op。 */
+    mountServer?(serverName: string): Promise<void>;
+    /** 语义甲 Phase2（opt-in）：闲置卸载（dispose）；缺省=no-op。 */
+    unmountServer?(serverName: string): Promise<void>;
     /** mcp_search 缺省 top-K。 */
     searchLimitDefault: number;
     /** mcp_search top-K 上限。 */

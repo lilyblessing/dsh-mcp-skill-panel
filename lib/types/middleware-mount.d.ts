@@ -10,5 +10,7 @@ export interface MountSpec {
     name: string;
     entry: Record<string, unknown>;
 }
+/** 语义甲 Phase2：单 server 挂载，返回其 dispose（供闲置卸载 + 重挂）。 */
+export declare function mountOneServer(ctx: Context, name: string, entry: Record<string, unknown>): Promise<() => unknown>;
 /** 批量挂载；返回一次性卸载器（逆序 dispose）。单个失败不影响其它 server。 */
 export declare function mountAllViaManager(ctx: Context, servers: readonly MountSpec[]): Promise<() => Promise<void>>;

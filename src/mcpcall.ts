@@ -124,6 +124,10 @@ export type PresetMcpRowInfo = PresetMcpRow
 export interface McpControlCtx {
   /** 空闲回收窗口（ms）。 */
   keepAliveMs: number
+  /** 语义甲 Phase2（opt-in）：调用前重挂已卸载的 server；缺省=no-op。 */
+  mountServer?(serverName: string): Promise<void>
+  /** 语义甲 Phase2（opt-in）：闲置卸载（dispose）；缺省=no-op。 */
+  unmountServer?(serverName: string): Promise<void>
   /** mcp_search 缺省 top-K。 */
   searchLimitDefault: number
   /** mcp_search top-K 上限。 */
@@ -329,10 +333,10 @@ async function ensureEnabled(
 ): Promise<boolean> {
   // 语义甲 Phase1：MCP server 由启动期 mountAllViaManager 常驻，此处不再做 loader 启停（no-op）。
   // 不登记 AI owner、不返回 wasDisabled → 调用方永不触发 restore（server 常驻）。
-  void control
-  void state
+  // Phase2（opt-in）：若因闲置被卸载，调用前重挂；并刷新 lastUsed 供回收判定。
+  await control.mountServer?.(serverName)
+  state.lastUsed.set(serverName, Date.now())
   void entry
-  ctx.logger.info?.(`mcp-skill-panel: server "${serverName}" 常驻（语义甲，无启停）`)
   return false
 }
 
@@ -841,12 +845,11 @@ async function ensureEnabledGateway(
   serverName: string,
   entry: Entry,
 ): Promise<boolean> {
-  // 语义甲 Phase1：常驻，不再 loader 启停（no-op）。
-  void control
-  void state
+  // Phase2（opt-in）：闲置被卸载的 server 调用前重挂；刷新 lastUsed。
+  await control.mountServer?.(serverName)
+  state.lastUsed.set(serverName, Date.now())
   void entry
   void ctx
-  void serverName
   return false
 }
 
@@ -1001,7 +1004,7 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
     const now = Date.now()
     const keepAliveMs = control.keepAliveMs
     const decisions: ReaperRound['decisions'] = []
-    for (const server of [...state.aiEnabled]) {
+    for (const server of [...state.lastUsed.keys()]) {
       const refCount = state.refCounts.get(server) ?? 0
       const last = state.lastUsed.get(server) ?? 0
       if (refCount > 0) {
@@ -1025,7 +1028,7 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
       decisions.push({ server, refCount, idleMs: now - last, action: 'reap' })
       void (async () => {
         try {
-          if (!entry.disabled) await entry.update({ disabled: true })
+          await control.unmountServer?.(server)
           // 二次检查：await 让出事件循环期间可能有新 call() 接手（refCount 升到 1），
           // 此时放弃本轮回收，不清 owner 不打日志。
           if ((state.refCounts.get(server) ?? 0) > 0) return

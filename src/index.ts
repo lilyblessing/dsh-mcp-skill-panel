@@ -49,7 +49,7 @@ import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } f
 import { isMcpEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry } from './standing-rows'
 import { createGatewayState, disposeGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
-import { mountAllViaManager, managedEntryFromConfig } from './middleware-mount'
+import { mountOneServer, managedEntryFromConfig } from './middleware-mount'
 
 export { normalizeToolName, normalizeArguments, msgOf, gatewayCall } from './mcpcall'
 export type { GatewayCallOpts, GatewayCallState } from './mcpcall'
@@ -165,6 +165,8 @@ export interface Config {
   autoManage?: boolean
   /** 保活回收窗口（ms）。默认 30_000。 */
   keepAliveMs?: number
+  /** 语义甲 Phase2：闲置卸载（opt-in）。true 时 idle>keepAliveMs 的 server 从 mcpManager 卸载，调用时重挂。默认 false（常驻）。 */
+  idleUnload?: boolean
   /** mcp_search 缺省 top-K。默认 8（P3 网关定稿；线3 bench 平均 tok 最小拐点）。 */
   searchLimitDefault?: number
   /** mcp_search top-K 上限。默认 10。 */
@@ -176,6 +178,7 @@ export interface Config {
 export const Config: Schema<Config> = Schema.object({
   autoManage: Schema.boolean().description('MCP 中间层控制（停用的 MCP 经 dsh_mcp_search/dsh_mcp_call 按需调用）').default(false),
   keepAliveMs: Schema.number().min(1000).description('MCP 保活空闲回收窗口（ms）').default(30_000),
+  idleUnload: Schema.boolean().description('语义甲 Phase2：闲置卸载（opt-in；默认 false 常驻）').default(false),
   searchLimitDefault: Schema.number().min(1).description('dsh_mcp_search 缺省 top-K').default(8),
   searchLimitMax: Schema.number().min(1).description('dsh_mcp_search top-K 上限').default(10),
   serverSummary: Schema.dict(Schema.string()).description('MCP 能力摘要表（serverName → 一句话）'),
@@ -189,6 +192,10 @@ const DEFAULT_TOOL_TIMEOUT_MS = 60_000
 const CATALOG_SNAPSHOT_DEBOUNCE_MS = 150
 /** catalog 持久化写盘防抖（P1-3）：tools/change 风暴期合并写盘。 */
 const CATALOG_PERSIST_DEBOUNCE_MS = 300
+/** 语义甲 Phase2（opt-in 闲置卸载）运行时表：config 供重挂、mounted 供卸载、mountCtx 带 mcpManager。 */
+const phase2Configs = new Map<string, Record<string, unknown>>()
+const phase2Mounted = new Map<string, () => unknown>()
+let phase2MountCtx: Context | null = null
 
 /** part=all（缺省）时的完整响应 */
 export type RuntimeState = McpView & SkillsView
@@ -489,6 +496,19 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
     },
     persistCatalog: () => persistCatalog(() => ctx, runtime),
     resolveEntry: (serverName) => findMcpEntry(ctx, serverName),
+    // 语义甲 Phase2（opt-in 闲置卸载）：调用时若已卸载则从缓存的 config 重挂；卸载即 dispose。
+    mountServer: async (serverName: string) => {
+      if (phase2Mounted.has(serverName)) return
+      const cfg = phase2Configs.get(serverName)
+      if (!cfg || !phase2MountCtx) return
+      try { phase2Mounted.set(serverName, await mountOneServer(phase2MountCtx, serverName, cfg)) } catch { /* ignore */ }
+    },
+    unmountServer: async (serverName: string) => {
+      const d = phase2Mounted.get(serverName)
+      if (!d) return
+      phase2Mounted.delete(serverName)
+      try { await d() } catch { /* ignore */ }
+    },
     serverTimeoutMs: (serverName) => serverTimeoutMs(ctx, serverName),
     // 0.5.6 预设行直通：call() 在 loader miss 时按 serverName 找当前会话
     // preset 的 standing 行（调用方 agent 优先，无则 roots[0]/list[0]，
@@ -857,9 +877,13 @@ export function apply(ctx: Context, config: Config = {}): void {
           if (managed) specs.push({ name: serverNameOf(e), entry: managed })
         }
         if (specs.length === 0) return
-        void mountAllViaManager(mountCtx, specs)
-          .then((off) => { disposers.push(() => { void off() }) })
-          .catch((error) => { ctx.logger.warn?.(`mcp-skill-panel: mountAllViaManager failed: ${(error as Error)?.message ?? error}`) })
+        for (const spec of specs) {
+          phase2Configs.set(spec.name, spec.entry)
+          void mountOneServer(mountCtx, spec.name, spec.entry)
+            .then((d) => { phase2Mounted.set(spec.name, d) })
+            .catch((error) => { ctx.logger.warn?.(`mcp-skill-panel: mount "${spec.name}" failed: ${(error as Error)?.message ?? error}`) })
+        }
+        disposers.push(() => { for (const d of phase2Mounted.values()) { try { void d() } catch { /* ignore */ } } phase2Mounted.clear() })
       }
       // cordis 访问 ctx.mcpManager 必须经 inject（否则 "cannot get property without inject"）。
       // inject 回调的 child 才带 mcpManager → 用 child 作为挂载 ctx（loader 枚举仍用外层 ctx）。
@@ -868,7 +892,11 @@ export function apply(ctx: Context, config: Config = {}): void {
       } catch {
         ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
       }
-      // 语义甲 Phase1：常驻，不启动空闲回收（Phase 2 再作为 opt-in 卸载）。
+      // 语义甲 Phase2（opt-in 闲置卸载）：仅 idleUnload=true 启动回收器；默认关=常驻（Phase1 行为不变）。
+      if (config.idleUnload) {
+        const offReaper = controller.startIdleReaper()
+        disposers.push(() => offReaper())
+      }
     } catch (error) {
       for (const d of disposers) d()
       catalogRuntime.autoManage = false
