@@ -1599,65 +1599,7 @@ check('G2：任一会话判定 on ⇒ needed 必为 true（穷举 master × 覆�
   }
 })
 
-// ── G1：装配过滤按模型 gate 投放控制工具 ───────────────────────────────
-/** 假 assembly 上下文：抓 system-prompt/assemble 监听器，直接喂一次装配。 */
-const assembleHarness = (visibility, gateFor) => {
-  let listener = null
-  const ctx = {
-    root: {
-      on: (event, fn) => {
-        if (event === 'system-prompt/assemble') listener = fn
-        return () => {
-          listener = null
-        }
-      },
-    },
-    effect: (fn) => fn(),
-  }
-  const dispose = index.installMcpVisibilityFilter(ctx, () => visibility, gateFor)
-  return {
-    dispose,
-    run: async (names, agent) => {
-      assert.ok(listener, 'system-prompt/assemble 监听未注册')
-      const assembly = { tools: names.map((name) => ({ name })) }
-      const out = await listener(assembly, { agent }, async () => assembly)
-      return out.tools.map((tool) => tool.name)
-    },
-  }
-}
-
-await checkAsync('G1：控制工具只投放给 gate 打开的模型（gate 命中的必须是新名常量）', async () => {
-  const visibility = new Map([
-    ['exa', true],
-    ['closed', false],
-  ])
-  const h = assembleHarness(visibility, (agent) => ({ on: agent?.id === 'gated-on', hideAll: false }))
-  const tools = ['mcp__exa__web_search', 'mcp__closed__x', 'dsh_mcp_search', 'dsh_mcp_call', 'read']
-  // gate 开：控制工具投放；可见 server 留、停用 server 去
-  assert.deepEqual(await h.run(tools, { id: 'gated-on' }), ['mcp__exa__web_search', 'dsh_mcp_search', 'dsh_mcp_call', 'read'])
-  // gate 关：控制工具一个不投放
-  assert.deepEqual(await h.run(tools, { id: 'gated-off' }), ['mcp__exa__web_search', 'read'])
-  // 无 agent（诊断装配）：gateFor 收 undefined → 与 gate 关同侧
-  assert.deepEqual(await h.run(tools, undefined), ['mcp__exa__web_search', 'read'])
-  // 反面证据：旧名字面量不在 CONTROL_TOOL_NAMES 里 → 不受 gate 约束，会漏给 gate 关的模型。
-  // 这正是「控制工具改名必须与 gate 同批原子落地」的原因（G1）。
-  assert.deepEqual(await h.run(['mcp_search', 'mcp_call'], { id: 'gated-off' }), ['mcp_search', 'mcp_call'])
-  h.dispose()
-})
-
-await checkAsync('G1/hideAll：hideAll 只对 gate 打开的模型生效（gate 关的模型照常直连）', async () => {
-  const visibility = new Map([
-    ['exa', true],
-    ['closed', false],
-  ])
-  const h = assembleHarness(visibility, (agent) => ({ on: agent?.id === 'gated-on', hideAll: true }))
-  const tools = ['mcp__exa__web_search', 'mcp__closed__x', 'dsh_mcp_search', 'dsh_mcp_call', 'read']
-  // gate 开 + hideAll：一个 mcp__ 都不直连，但控制工具必须在（否则模型无路取用）
-  assert.deepEqual(await h.run(tools, { id: 'gated-on' }), ['dsh_mcp_search', 'dsh_mcp_call', 'read'])
-  // gate 关：hideAll 不生效（B 会话不被 A 会话的中间层配置波及）
-  assert.deepEqual(await h.run(tools, { id: 'gated-off' }), ['mcp__exa__web_search', 'read'])
-  h.dispose()
-})
+// ── G1（装配过滤）：语义甲已移除 installMcpVisibilityFilter（隐藏由 restrict 负责），原 G1 装配过滤断言随之移除；判定核心 hiddenForAssembly 仍由 filter.ts 导出。
 
 // ── G3：能力摘要表口径必须与 hideAll 一致（评审风险 7）──────────────────
 check('G3：hideAll 下空查摘要不再宣称 server「对模型可见」', () => {

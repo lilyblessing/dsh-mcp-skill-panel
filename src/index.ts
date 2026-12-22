@@ -144,14 +144,7 @@ export { modelsCatalog, __resetModelsCache } from './routes'
 // 装配可见性过滤（selftest 回归护栏：G1 控制工具只投放给 gate 打开的模型 + G3 hideAll 语义）。
 // 导出理由：filter.ts 被 tsdown 打进带哈希的 chunk（lib/mcpcall-*.mjs），selftest 无法按路径 import，
 // 只能经构建产物 index 取用 —— 与 model-route 的导出同法。
-export {
-  definitionsShadowStatusForDebug,
-  installMcpVisibilityFilter,
-  mcpServersMaskStatusForDebug,
-  sdkMaskingStatusForDebug,
-  sdkSectionMaskStatusForDebug,
-  type AssemblyGate,
-} from './filter'
+export { type AssemblyGate } from './filter'
 
 export const name = 'runtime-inventory'
 

@@ -11,7 +11,7 @@
 - ✅ **真机 e2e（DSH 0.3.0-rc.4 + 真 MCP stdio server + mimo-v2.6-flash）**：模型 `dsh_mcp_search`→命中整 schema→`dsh_mcp_call`→真实工具返回；服务端无 agent 直派、工具永不进模型列表（零上下文抖动）。selftest 全绿（rowconfig / mcp 117 / pending 6 / inner）。
 - 🧹 **Phase 2 闲置卸载（opt-in）**：`config.idleUnload`（默认 false = 常驻，行为与 Phase1 一致）；开启后 idle > `keepAliveMs` 的 server 经 `mcpManager.dispose` 卸载、`dsh_mcp_call` 调用前经 `mountServer` 自动重挂（reaper 候选集改用 `lastUsed`、动作改 dispose）。**opt-in 路径需 soak 测试后再启用**。
 - 🧹 **清理死代码**：`src/option-d-core.ts`（无人引用的原型）移入 `.backup-deleted`。
-- ⚠️ **后续**：旧 `filter.ts` 遮蔽子系统（`installMcpVisibilityFilter` 等，已 inert）完整移除（牵涉 `/debug` + 2 个 selftest）。
+- 🧹 **移除旧遮蔽子系统**：`installMcpVisibilityFilter` + SDK 段遮蔽（A）/definitions 遮蔽（B′）/直调守卫（T2′）+ 4 个 `*StatusForDebug` 及 `routes /debug` 的 `sdkMasking`/`ptcMasking` 字段一并删除；`filter.ts` 仅留 `hiddenForAssembly` + `AssemblyGate`（隐藏已由 `restrict` 接管，真机 e2e 复测绿）。归档 `scripts/selftest-ptc-mask.mjs`。
 
 ## 0.7.0（未发布）
 
