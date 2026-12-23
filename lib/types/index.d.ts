@@ -38,6 +38,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Catalog } from './catalog';
 export { normalizeToolName, normalizeArguments, msgOf, gatewayCall } from './mcpcall';
+export { hiddenForAssembly } from './filter';
+export { isOfficialManagerServerEntry } from './mcp-entry';
 export type { GatewayCallOpts, GatewayCallState } from './mcpcall';
 export { MCP_SEARCH_TOOL, MCP_CALL_TOOL, CONTROL_TOOL_NAMES } from './mcpcall';
 export { buildSummaryHeader } from './mcpcall';
@@ -111,6 +113,14 @@ export interface LiveMcpRuntime {
     state: string;
     toolCount?: number;
     lastError?: string;
+    /** 官方 manager 条目是否仍存在（registered/configured=true；清理失败的幽灵为 false）。 */
+    configured?: boolean;
+    /** 官方 manager.config.servers 中的传输类型（仅 config 来源可得）。 */
+    transport?: string | null;
+    /** 官方持久 enabled 意图；plugin register 默认启用。 */
+    enabled?: boolean;
+    /** configured = manager.config.servers 条目；registered = 插件/原生工具侧登记。 */
+    origin?: 'configured' | 'registered';
 }
 /** 私有 catalog 内存态 + 持久化。 */
 export interface CatalogRuntime {

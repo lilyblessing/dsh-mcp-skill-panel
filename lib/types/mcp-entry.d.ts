@@ -15,6 +15,9 @@ export interface McpEntryConfig {
 /** 判定 loader entry 是否为 MCP 行（dsh-mcp-client 或带 serverName 配置的行）。 */
 export declare function isMcpEntry(entry: Entry): boolean;
 /** 取 MCP 行的 serverName（config.serverName 缺省回落 entry id）。 */
+/** 官方 dsh-mcp-manager/server 行：由官方 manager 自己注册生命周期，本插件永远不得抢注/代管。 */
+export declare function isOfficialManagerServerEntry(entry: Entry): boolean;
+/** 取 serverName（config.serverName 缺省回落 entry id）。 */
 export declare function serverNameOf(entry: Entry): string;
 /** 取 MCP 行的 config（供 transport / toolCallTimeoutMs 读取）。 */
 export declare function mcpEntryConfig(entry: Entry): McpEntryConfig | null;

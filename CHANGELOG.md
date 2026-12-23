@@ -15,6 +15,12 @@
 - 🚫 **关闭面板内 MCP 添加入口**：移除「添加 MCP」按钮、`showAdd` 状态与 `AddMcpModal`；MCP 模式顶部改为官方连接器指引提示（zh/en）。
   - 旧 `POST /api/mcp-skill-panel/mcp/add`（global / project 两条写入路径）现在统一返回 400 明确提示“请通过 DSH 官方 MCP 连接器添加”，不再写 profile patch 或 `.dsh/mcps`；`/mcp/preview` 只保留只读转换调试。
   - 文档/交接：统一官方连接器管理范围、manager/server 行不抢注、manager-only 条目状态并入方案见交接文档。
+- 🔌 **官方 mcpManager 深度统一（后续修复完成）**：
+  - `mount-all` 永远跳过 `@deepseek-ai/dsh-mcp-manager/server` 行（enabled/disabled 均不抢注、不把官方 disabled 行重新拉起）；仅旧 `dsh-mcp-client` disabled 配置载体由插件接管。
+  - `readMcpRuntimeStatus` 增 configured/origin/transport/enabled 并沿官方 `mcpManager.config.servers`；`installedInventory` 改以官方实时状态为准并纳入 manager-only/register 来源；catalog alive/prune 保留官方 configured 条目，仅当 standing 已发现或确有官方 config.servers 时清理，避免重启早窗误删。
+  - `collectMcp` 把不在 loader/preset 行中的 manager-only 服务补成 `source:'manager'` 只读行，官方 manager/server 行标 `source:'manager-row'`，均展示实时 runtimeState/toolCount；前端隐藏这两类的旧「更多配置」入口（配置修改回官方界面），工具级禁用继续保留；`disabled` 官方状态显示「官方已停用」。
+  - 取消 `mcp__*__load_tools` 的隐藏豁免（包括官方 `toolLoading:on-demand` L1 loader），保证零原生 MCP 声明面；selftest 增 2 项（117 项全绿）。
+  - 归档死代码 `src/client/add-mcp.tsx`（bundle tree-shake 后已无入口），旧 `/mcp/add` 保持 400 + 官方连接器指引。
 
 ## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
 

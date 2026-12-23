@@ -95,6 +95,18 @@ const checkAsync = async (label, fn) => {
 }
 
 // mcp_call 前缀归一化（2026-08-22 修补：双重前缀缺陷回归测试）
+check('isOfficialManagerServerEntry：仅识别官方 manager/server 行（含 disabled 行跳过依据）', () => {
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-manager/server', config: { serverName: 'x' } } }), true)
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'x' } } }), false)
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-manager', config: {} } }), false)
+})
+check('hiddenForAssembly：官方 on-demand load_tools 不豁免，仍统一 deny mcp__*', () => {
+  const hiddenServer = new Map([['x', false]])
+  assert.equal(index.hiddenForAssembly('mcp__x__load_tools', { on: true, hideAll: false }, hiddenServer), true)
+  assert.equal(index.hiddenForAssembly('mcp__x__echo', { on: true, hideAll: true }, new Map()), true)
+  assert.equal(index.hiddenForAssembly('dsh_mcp_search', { on: true, hideAll: true }, new Map()), false)
+})
+
 check('normalizeToolName：裸名原样透传', () => {
   assert.equal(index.normalizeToolName('exa', 'web_search_exa'), 'web_search_exa')
 })

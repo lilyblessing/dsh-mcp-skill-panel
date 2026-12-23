@@ -50,7 +50,7 @@ dsh_mcp_call(server, tool, arguments) ──▶ 插件服务端直派 ──▶ 
 - **四档渐进披露**：目录 → 单 server 摘要 → server 内 top-K 检索 → 全目录 top-K 检索。需要完整清单时显式 `all:true` 分页。
 - **有界返回**：检索默认返回 8 条、最多 10 条；server 摘要只给工具总数与前 5 个名字/描述预览，不返回 schema 数组；全表默认每页 20、最多 50。
 - **服务端直派**：`dsh_mcp_call` 经插件控制层调用 `ctx.tools.execute` 批量接口（无 agent 上下文），绕过模型工具声明，不会在两次调用之间改变工具表。
-- **官方托管与实时状态**：连接状态来自 `mcpManager.list()`；面板显示真实 `connected / connecting / reconnecting / failed`、实际工具数，而不是配置行的 `disabled:true` 假象。
+- **官方托管与实时状态**：连接状态来自 `mcpManager.list()`，同时覆盖官方 `config.servers`、`manager/server` 行与插件注册条目；面板显示真实 `connected / connecting / reconnecting / failed / 官方已停用`、实际工具数，而不是配置行的 `disabled:true` 假象。官方 disabled 行不会被重新拉起。
 - **现代化面板**：顶部四张实时指标卡；MCP 服务用紧凑卡片展示，点击展开工具列表、搜索过滤、逐工具/批量禁用；“更多配置…”保留 command / args / env / cwd / url / headers 等编辑。支持宿主明暗主题。
 - **技能同屏管理**：同一设置页的「技能」标签可查看与管理 Skill 目录及模型可调用状态，也可直接创建技能。
 - **新增入口统一到官方连接器**：面板不再提供添加/导入 MCP 的按钮或弹窗，也不接受旧添加 API；新 MCP 一律从 DSH 官方连接器添加，面板专注已配置服务的托管展示、检索、直派与工具级禁用。
@@ -97,6 +97,7 @@ node scripts/deploy-link.mjs
 
 - 插件包自带的 `cordis.patch.yml` 只负责把插件挂入 profile；**AI 中间层固定启用**，不需要再找旧的总开关。
 - 现有 MCP 行保持为配置载体，由官方 manager 统一拉起。插件不再提供逐 server 的“启用/停用”按钮。
+- 通过官方连接器 / `mcpManager.config.servers` 或官方 `manager/server` 行添加/注册的 server 会并入面板列表、工具数与实时状态；官方配置的状态/启停仍由官方界面管理，面板对这类行只读展示并提供工具级禁用，不再显示旧“更多配置”入口。
 - **sandboxie** 这类特殊 MCP 每次建立连接可能需要用户在 Sandboxie 提示中手动允许；批准后状态变为运行中，工具才可调用。
 - 如果某个 server 正常连接却显示“已连接 · 暂无工具”（例如当前环境的 codegraph 返回 `toolCount=0`），那是该 MCP 自身没有提供工具，不是面板没有挂载；排查它的命令、cwd、索引或上游服务。
 

@@ -470,6 +470,7 @@ function runtimeView(row: McpRow, t: Props['t']): { label: string; tone: Runtime
     case 'reconnecting': return { label: t('ri.v2.reconnecting'), tone: 'warn', title: row.runtimeError }
     case 'waiting-credentials':
     case 'waiting-authorization': return { label: t('ri.v2.waiting'), tone: 'warn', title: row.runtimeError }
+    case 'disabled': return { label: t('ri.v2.officialDisabled'), tone: 'muted' }
     case 'failed':
     case 'closed': return { label: t('ri.v2.failed'), tone: 'error', title: row.runtimeError }
     case undefined:
@@ -1772,9 +1773,11 @@ function McpPanel(props: {
                           ? t('ri.v2.toolsAvailable', { enabled: row.toolsEnabled, total: toolList.length })
                           : ''}
                       </span>
-                      <button type="button" className="ri-textBtn" onClick={() => setCfgRow(row)}>
-                        {t('ri.moreConfig')} <span aria-hidden="true">→</span>
-                      </button>
+                      {row.source !== 'manager' && row.source !== 'manager-row' && (
+                        <button type="button" className="ri-textBtn" onClick={() => setCfgRow(row)}>
+                          {t('ri.moreConfig')} <span aria-hidden="true">→</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}

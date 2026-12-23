@@ -3,5 +3,5 @@ export interface AssemblyGate {
     on: boolean;
     hideAll: boolean;
 }
-/** 判定核心。放行顺序：非 mcp__ → L1 loader → 控制工具 → gate 未开 → 可见（或 hideAll）。 */
+/** 判定核心。放行顺序：非 mcp__ → 控制工具 → gate 未开 → hideAll 或服务不可见。 */
 export declare function hiddenForAssembly(name: string, gate: AssemblyGate, visibility: ReadonlyMap<string, boolean>): boolean;

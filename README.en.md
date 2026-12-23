@@ -45,7 +45,7 @@ User asks a question
 - **Four discovery levels** — empty catalog; one-server summary with total count and at most 5 previews; top-K within one server; global top-K. Full lists require explicit `all:true` and are paginated.
 - **Bounded output** — search defaults to 8 hits, max 10. Full-list pages default to 20, max 50. A 173-tool server can be summarized in about 2 KB rather than returning all schemas.
 - **Server-side dispatch** — `dsh_mcp_call` uses the plugin's agentless `ctx.tools.execute` path, so calling MCP never changes the tool list between requests.
-- **Live official status** — rows expose `connected / connecting / reconnecting / failed` and the real tool count from `mcpManager.list()`, not the old configuration-carrier flags.
+- **Live official status** — rows expose `connected / connecting / reconnecting / failed / disabled by official config` and the real tool count from `mcpManager.list()`, across official `config.servers`, `manager/server` rows and plugin registrations. Disabled official rows are never resurrected by this plugin.
 - **Clean modern UI** — four live metric cards, compact expandable server cards with filter, per-tool and bulk disabling, and a “More configuration…” editor for command / args / env / cwd / url / headers. Follows host light/dark themes.
 - **Skills in the same page** — list/manage skills and their model-invocation state, or create a new skill.
 - **Official connector owns MCP creation** — the panel no longer renders an add/import MCP button or modal, and the legacy add API rejects writes. Add new MCP servers from the official DSH connector; this panel hosts, displays, discovers and dispatches already configured servers and keeps tool-level disabling.
@@ -92,6 +92,7 @@ The deploy script copies the build outside the repository and links host `@deeps
 
 - The bundled `cordis.patch.yml` only inserts the plugin. **The AI middle layer is always enabled**; there is no master switch to find.
 - Existing MCP rows are configuration carriers mounted by the official manager. Per-server manual enable/disable buttons were removed.
+- Servers added/registered through the official connector, `mcpManager.config.servers`, or official `manager/server` rows are now merged into the panel list, tool totals and live status. Their configuration/lifecycle stays with the official UI; the panel shows them read-only and keeps tool-level disabling, without the legacy “More configuration” editor for those official entries.
 - Some servers need a user approval for every new connection, e.g. **sandboxie**. Approve its prompt; once connected its real status and tool count appear.
 - A server can be **Connected · no tools** (for example codegraph with `toolCount=0`). That is the MCP server offering no tools, not a mount failure — check its command, cwd, index or upstream service.
 

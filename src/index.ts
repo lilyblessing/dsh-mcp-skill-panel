@@ -46,12 +46,14 @@ import { hiddenForAssembly, type AssemblyGate } from './filter'
 import { installAgentRestrictHide } from './agent-hide'
 import type { McpControlCtx, McpCallController } from './mcpcall'
 import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } from './mcpcall'
-import { isMcpEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
+import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry, presetScopeKeys } from './standing-rows'
 import { createGatewayState, disposeGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
 import { mountOneServer, managedEntryFromConfig } from './middleware-mount'
 
 export { normalizeToolName, normalizeArguments, msgOf, gatewayCall } from './mcpcall'
+export { hiddenForAssembly } from './filter'
+export { isOfficialManagerServerEntry } from './mcp-entry'
 export type { GatewayCallOpts, GatewayCallState } from './mcpcall'
 // 中间层控制工具名（命名前缀铁律见 mcpcall.ts：不得以 mcp_ 开头）
 export { MCP_SEARCH_TOOL, MCP_CALL_TOOL, CONTROL_TOOL_NAMES } from './mcpcall'
@@ -251,7 +253,8 @@ export function readMcpRuntimeStatus(ctx: Context): Record<string, LiveMcpRuntim
     }
   } catch { /* 工具表暂不可读：仍返回 manager 状态 */ }
   try {
-    const mgr = (phase2MountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; status?: Record<string, unknown> }> } } | null)?.mcpManager
+    const mgr = (phase2MountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; configured?: unknown; status?: Record<string, unknown> }>; config?: { servers?: Record<string, { transport?: unknown; enabled?: unknown }> } } } | null)?.mcpManager
+    const configuredServers = mgr?.config?.servers ?? {}
     for (const view of mgr?.list?.() ?? []) {
       const name = typeof view?.name === 'string' ? view.name : ''
       if (!name) continue
@@ -260,16 +263,21 @@ export function readMcpRuntimeStatus(ctx: Context): Record<string, LiveMcpRuntim
       const state = typeof status.state === 'string' ? status.state : 'unknown'
       const reported = typeof status.toolCount === 'number' ? status.toolCount : undefined
       const toolCount = registered > 0 ? registered : reported
+      const cfg = configuredServers[name]
       out[name] = {
         // manager 报告 failed 但工具实际已由原生行注册时，以可用事实为准。
         state: registered > 0 ? 'connected' : state,
         ...(toolCount === undefined ? {} : { toolCount }),
         ...(typeof status.lastError === 'string' && status.lastError.length > 0 ? { lastError: status.lastError.slice(0, 240) } : {}),
+        configured: view.configured !== false,
+        origin: cfg === undefined ? 'registered' : 'configured',
+        ...(typeof cfg?.transport === 'string' ? { transport: cfg.transport } : {}),
+        ...(cfg?.enabled === false ? { enabled: false } : { enabled: true }),
       }
     }
   } catch { /* manager 未就绪 */ }
   for (const [name, count] of actual) {
-    if (out[name] === undefined) out[name] = { state: 'connected', toolCount: count }
+    if (out[name] === undefined) out[name] = { state: 'connected', toolCount: count, configured: true, enabled: true, origin: 'registered' }
   }
   return out
 }
@@ -284,6 +292,14 @@ export interface LiveMcpRuntime {
   state: string
   toolCount?: number
   lastError?: string
+  /** 官方 manager 条目是否仍存在（registered/configured=true；清理失败的幽灵为 false）。 */
+  configured?: boolean
+  /** 官方 manager.config.servers 中的传输类型（仅 config 来源可得）。 */
+  transport?: string | null
+  /** 官方持久 enabled 意图；plugin register 默认启用。 */
+  enabled?: boolean
+  /** configured = manager.config.servers 条目；registered = 插件/原生工具侧登记。 */
+  origin?: 'configured' | 'registered'
 }
 
 /** 私有 catalog 内存态 + 持久化。 */
@@ -538,10 +554,15 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
     const standingRows = standingMcpEntries().filter(isMcpEntry)
     const alive = new Set<string>([...activeServers, ...phase2Configs.keys(), ...phase2Mounted.keys()])
     for (const entry of [...loaderRows, ...standingRows]) alive.add(serverNameOf(entry))
+    // 官方 mcpManager.config.servers 条目不在 loader/preset 行：连接中或暂时失败时
+    // 仍属已配置，必须保留 last-good catalog；真正移除/禁用后 configured 消失或 false 才 prune。
+    const runtimeNow = readMcpRuntimeStatus(ctx)
+    for (const [name, rt] of Object.entries(runtimeNow)) if (rt.configured !== false) alive.add(name)
+    const hasOfficialManaged = Object.values(runtimeNow).some((rt) => rt.configured !== false && rt.origin === 'configured')
     // 启动早于 preset registry 挂载完成时，standingRows=[] 是「尚未发现」不是「已卸载」。
     // 旧实现在此时用 host 的 sandboxie 撑起 alive 并 prune 掉其余 last-good —— catalog
     // 只剩 sandboxie 的来源之一。只有预设行确实已枚举出来后才允许清理失效条目。
-    if (standingRows.length > 0) {
+    if (standingRows.length > 0 || hasOfficialManaged) {
       for (const key of Object.keys(next)) {
         if (!alive.has(key)) {
           delete next[key]
@@ -666,41 +687,30 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
 
     /** 已安装 MCP server 清单（preset standing ∪ host loader）：enabled=配置开关，open=真实常驻挂载态。 */
     installedInventory: () => {
-      const rows = new Map<string, { enabled: boolean; nativeActive: boolean }>()
-      for (const row of installedMcpRows()) rows.set(row.serverName, { enabled: row.open, nativeActive: false })
+      const runtime = readMcpRuntimeStatus(ctx)
+      const rows = new Map<string, { enabled: boolean }>()
+      for (const row of installedMcpRows()) rows.set(row.serverName, { enabled: row.open })
       for (const entry of ctx.loader.entries()) {
         if (!isMcpEntry(entry)) continue
         if (String((entry.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
-        const name = serverNameOf(entry)
-        // 启用态 loader 行由官方 mcp-client 直接跑，不在 phase2Mounted 里，但它是真实在跑的。
-        rows.set(name, { enabled: entry.disabled !== true, nativeActive: entry.disabled !== true })
+        rows.set(serverNameOf(entry), { enabled: entry.disabled !== true })
       }
-      const runtimeStates = new Map<string, string>()
-      try {
-        const mgr = (phase2MountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; status?: { state?: unknown } }> } } | null)?.mcpManager
-        for (const view of mgr?.list?.() ?? []) {
-          if (typeof view?.name === 'string' && typeof view.status?.state === 'string') runtimeStates.set(view.name, view.status.state)
-        }
-      } catch { /* 状态面不可用：回退注册表 */ }
-      // 原生 host 行（不由我们 register）只有在工具真的出现在工具表里才算在跑；不能仅凭
-      // loader 行 enabled / fiber active 就报 [开]：SbieMcp 这类 stdio server 可能正在重连，
-      // 此时 catalog 的旧快照仍在，假 [开] 会把 dsh_mcp_call 最终超时说成可用。
-      const nativeWithTools = new Set<string>()
-      try {
-        for (const tool of ctx.tools.getAll()) {
-          const owner = serverOfMcp(String(tool.name ?? ''))
-          if (owner !== null) nativeWithTools.add(owner)
-        }
-      } catch { /* 工具表暂不可读：原生行保守按未运行处理 */ }
+      // 官方 Settings 的 mcpManager.config.servers / 官方连接器行 / 其它插件 register 的 server：
+      // 不在 loader/preset 行里也要进入摘要清单与顶部指标，否则会被误判“没安装”。
+      for (const [name, rt] of Object.entries(runtime)) {
+        if (rows.has(name)) continue
+        if (rt.configured === false) continue
+        rows.set(name, { enabled: rt.enabled !== false })
+      }
+      const UP = new Set(['connected', 'connecting', 'reconnecting'])
       return [...rows].map(([server, row]) => {
-        const state = runtimeStates.get(server)
-        const oursRunning = phase2Mounted.has(server)
-          && (state === undefined || state === 'connected' || state === 'connecting' || state === 'reconnecting')
-        const mounted = row.nativeActive ? nativeWithTools.has(server) : oursRunning
+        const rt = runtime[server]
+        // 有官方 manager 状态时以它为准：disabled/failed/waiting 都不算运行中；
+        // 无论来源是官方 config.servers、manager/server 行还是插件注册，口径一致。
+        const mounted = rt === undefined ? phase2Mounted.has(server) : UP.has(rt.state)
         return { server, open: mounted, enabled: row.enabled, mounted }
       })
     },
-
     /**
      * P3b（G3 / 评审风险 7）：中间层隐藏范围的**当下值**（函数式读取，非快照 ——
      * /config 可动态切换）。能力摘要表按它换口径，否则摘要会宣称 server
@@ -1029,6 +1039,9 @@ export function apply(ctx: Context, config: Config = {}): void {
         }
         const consider = (e: Entry): void => {
           if (!isMcpEntry(e)) return
+          // 官方 manager/server 行：它是官方 mcpManager.register 的声明句柄，enabled 或 disabled 都只由官方管理。
+          // 特别是官方显式 disabled 的行，本插件绝不能把它当旧 dsh-mcp-client 配置载体重新拉起。
+          if (isOfficialManagerServerEntry(e)) return
           // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
           if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) return
           const serverName = serverNameOf(e)

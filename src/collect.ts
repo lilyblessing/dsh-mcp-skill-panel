@@ -7,7 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import type { McpRow, McpView, SkillsView } from './shared-types'
-import { isMcpEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
+import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { projectServerOwner, getActiveWorkspace } from './project-mcp'
 import { disabledToolsOf, isToolDisabled } from './tool-disable'
 import type { CatalogServer } from './catalog'
@@ -441,7 +441,8 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
     for (const entry of ctx.loader.entries()) {
       if (!isMcpEntry(entry)) continue
       const serverName = serverNameOf(entry)
-      const runtime = runtimeByName[serverName]
+      // 官方 manager/server 行若被官方 disabled，manager.list() 通常不再列出它；面板仍应诚实显示「官方已停用」。
+      const runtime = runtimeByName[serverName] ?? (isOfficialManagerServerEntry(entry) && entry.disabled ? { state: 'disabled', configured: true, enabled: false } : undefined)
       // 项目级 MCP：面板始终展示（可开关、标注工作区）；模型可见性由
       // project-mcp 的 system-prompt/assemble 过滤按会话工作空间严格把控。
       const projectWorkspace = projectServerOwner(serverName)
@@ -507,7 +508,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         workspace: projectWorkspace,
         // P5（B4/B5）：网关 gw- 行走 loader live 分支，source 标 'gateway'（toggle
         // 走 preset 意图分支，见 toggleMcp）；running 读 entry.fiber（意图≠现实）。
-        source: gatewayServerOfEntryId(entry.id) !== null ? 'gateway' : 'live',
+        source: gatewayServerOfEntryId(entry.id) !== null ? 'gateway' : isOfficialManagerServerEntry(entry) ? 'manager-row' : 'live',
       })
     }
     mcp.sort((a, b) => a.serverName.localeCompare(b.serverName))
@@ -603,6 +604,67 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
     }
   } catch (error) {
     errors.push(`preset-mcp: ${messageOf(error)}`)
+  }
+
+  // 官方 mcpManager 的「非 loader 行」来源：Settings / 官方连接器写入 config.servers 的条目，
+  // 以及其它插件直接 register 的 server。它们不经过 ctx.loader.entries()，此前在面板/顶部指标完全不可见。
+  // 这里以官方 list()+config.servers 的实时快照补行为只读展示（source:'manager'，不走旧 rowConfig 编辑）。
+  try {
+    const known = new Set(mcp.map((row) => row.serverName))
+    for (const [serverName, rt] of Object.entries(runtimeByName)) {
+      if (known.has(serverName) || rt.configured === false) continue
+      const agg = byServer.get(serverName)
+      const liveTools = agg?.tools ?? 0
+      const catalogInfo = deps.catalogRuntime.catalog[serverName]
+      const connected = rt.state === 'connected'
+      const displayTools = connected ? liveTools : 0
+      const displayTokens = connected && liveTools > 0 ? (agg?.tokens ?? 0) : 0
+      const toolDisabled = disabledToolsOf(serverName, undefined)
+      let toolList = toolsByServer.get(serverName)
+      if (!toolList && catalogInfo) {
+        toolList = catalogInfo.tools.map((tool) => ({
+          name: String(tool.name ?? ''),
+          description: String(tool.description ?? ''),
+          tokens: tokenEstimate(tool.parameters),
+        }))
+      }
+      const effective = effectiveOf(toolList, toolDisabled, displayTools, displayTokens)
+      const status: McpRow['status'] = rt.state === 'disabled' ? 'disabled'
+        : rt.state === 'failed' ? 'failed'
+        : connected ? (liveTools > 0 ? 'active' : 'idle')
+        : 'idle'
+      const scope: McpRow['modelVisibleScope'] = rt.state === 'disabled' || rt.state === 'failed'
+        ? 'hidden'
+        : hideAllActive ? 'via-middle-layer' : 'direct'
+      mcp.push({
+        entryId: 'manager:' + serverName,
+        rowId: 'manager:' + serverName,
+        serverName,
+        transport: rt.transport ?? null,
+        runtimeState: rt.state,
+        ...(rt.toolCount === undefined ? {} : { runtimeToolCount: rt.toolCount }),
+        ...(rt.lastError === undefined ? {} : { runtimeError: rt.lastError }),
+        // 旧字段供兼容调用：不把官方持久 enabled=false / 清理失败当停用配置载体；新 UI 只看 runtime*。
+        disabled: rt.state === 'disabled',
+        running: connected,
+        tools: displayTools,
+        tokens: displayTokens,
+        toolsEnabled: effective.toolsEnabled,
+        tokensEnabled: effective.tokensEnabled,
+        toolList: toolList?.map((tool) => ({ name: tool.name, description: tool.description, disabled: toolDisabled.has(tool.name) })) ?? null,
+        status,
+        unregistered: false,
+        modelVisible: scope === 'direct',
+        modelVisibleScope: scope,
+        aiOwned: false,
+        pending: false,
+        source: 'manager',
+      })
+      known.add(serverName)
+    }
+    mcp.sort((a, b) => a.serverName.localeCompare(b.serverName))
+  } catch (error) {
+    errors.push(`mcp-manager-only: ${messageOf(error)}`)
   }
 
   return {

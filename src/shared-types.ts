@@ -96,7 +96,8 @@ export interface McpRow {
    * - 'gateway' = P5 网关自托管 gw- 行（loader 常驻，entryId=gw-mcp-<server>；
    *   toggle 走 preset 意图分支，见 routes.ts toggleMcp 网关分支）
    */
-  source?: 'live' | 'preset' | 'gateway'
+  source?: 'live' | 'preset' | 'gateway' | 'manager' | 'manager-row'
+  /** 0.3.0 官方来源：'manager' = 仅 mcpManager.config.servers/register 中列出、非 loader 行（不可用旧 rowConfig 编辑）；'manager-row' = 官方 mcp-manager/server 行。 */
   /** 该 server 的工具列表（面板工具级禁用用；null = 该 server 暂无工具目录）。 */
   toolList?: Array<{ name: string; description: string; disabled: boolean }> | null
   // BLOCK-2（2026-09-09）：McpRow 不再携带全量挂载 config。曾有 `config?` 可选
