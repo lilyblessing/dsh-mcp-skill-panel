@@ -10,6 +10,8 @@
 - 📡 **实时状态口径**：`McpView → mcp[]` 新增长期运行态字段 `runtimeState`、`runtimeToolCount`、`runtimeError`，来自官方 `mcpManager.list()`；原生行以实际工具注册为准，不再用旧 `disabled/running` 配置载体假象。监听 `mcp-manager/status` 失效面板缓存。老字段保留作 API 兼容。
 - 🧭 **文案对齐语义甲**：中间层说明改为「工具不进模型工具表、常驻、search 检索 + call 直派」；不再宣称停用会立即释放上下文、临时启用/空闲回收等已不存在的旧行为。全部新增文案走 zh/en locale。
 - ✅ 仅使用宿主主题 CSS 变量；亮/暗主题、窄屏响应式、减少动画偏好均有对应规则。
+- 📝 **README 重写 + 新 UI 截图**：入口文档对齐 0.8.2 语义甲；新增真实亮色面板截图（仅裁切对话框、无用户聊天内容），说明 top-K 渐进披露、声明面稳定与 token 开销边界；README.en 同步。
+- ⚙️ **新装默认值对齐产品形态**：Config.autoManage 默认改 true，catalogRuntime 初始 true，启动忽略旧 state 的 master/hides 保存值，固定 applyAutoManage(true, byRoute, 'all')；旧 API 写字段仅兼容，不参与启动。package.json description 同步新定位。
 
 ## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
 

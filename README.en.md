@@ -1,152 +1,200 @@
-<p align="center">
-  <strong style="font-size: 2.2em">🧩 MCP & Skill Manager</strong><br>
-  <span style="font-size: 1.1em">DeepSeek Harness (DSH) Web plugin · Real-time enable/disable for MCP servers & Skill catalog · Optional AI middle layer (on-demand calls)</span>
-</p>
+<div align="center">
 
-<p align="center">
-  <strong>English</strong> · <a href="./README.md">🌐 中文</a>
-</p>
+# dsh-mcp-skill-panel
 
-<p align="center">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.7.0-green.svg">
-</p>
+**A modern MCP & Skills control panel for DeepSeek Harness**
 
----
+Resident MCP servers · Progressive tool discovery · Stable model-facing tools
 
-## ✨ What it is
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/version-0.8.2%20%C2%B7%20unreleased-orange)](./CHANGELOG.md)
+[![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.x-4176e6)](https://github.com/deepseek-ai/deepseek-harness)
 
-A settings-page panel that turns your **MCP servers** and **Skill catalog** into an actionable list: one toggle per entry — **disabling releases context usage instantly, enabling works without a restart**.
+[English](./README.en.md) · [简体中文](./README.md)
 
-It also ships an optional **AI middle layer** (`autoManage`): tools of in-scope MCP servers are hidden from the model, which reaches them on demand via `dsh_mcp_search` / `dsh_mcp_call` (keep-alive enable → in-plugin execute → idle 30s auto reaping); servers *you* enabled can stay visible — your toggles decide exactly what the model context pays for.
+</div>
 
-```sh
-# Quick install (in a DSH profile directory, e.g. ~/.dsh/profiles/web; git source is always the latest)
-dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#main"
+<p align="center"><img src="./docs/images/mcp-panel.jpg" alt="MCP & Skills panel 0.8.2" width="680"></p>
+
+<p align="center"><sub>Real 0.8.2 UI, light theme, powered by live official mcpManager state</sub></p>
+
+## What it is
+
+`dsh-mcp-skill-panel` adds an **MCP & Skills settings page** to DSH Web. It addresses a different problem from “yet another MCP client”: as MCP tool schemas pile up, they crowd the model's tool declarations and every request's context budget.
+
+Since **0.8.2 (Semantic A)** the plugin is built on DSH 0.3.0's official primitives:
+
+- **Resident servers** — configured MCP servers are mounted by `ctx.mcpManager` and stay connected.
+- **True hiding** — each agent uses official `ctx.tools.restrict` to deny every `mcp__*` tool. The model sees no native MCP declarations and gets no direct bindings.
+- **Progressive discovery** — only two MCP control tools remain: `dsh_mcp_search` and `dsh_mcp_call`. Search discloses a bounded top-K catalog; call dispatches to the real tool on the server side.
+- **Stable declarations, not zero token cost** — calling an MCP server never appends its tools to the model-visible declarations. Search results, selected schemas and real tool output still consume context normally; top-K, five-item previews and pagination bound their size.
+
+```text
+User asks a question
+  → model calls dsh_mcp_search("...")
+  → plugin returns a few hits with complete parameter schemas
+  → model calls dsh_mcp_call(server, tool, arguments)
+  → server-side dispatch reaches the real MCP tool
 ```
 
-![MCP Manager panel](docs/images/mcp-panel.jpg)
+> Servers are resident and all MCP access goes through the middle layer. The old manual server toggles are gone from the product.
 
-## 🎯 Core features
+## Highlights
 
-- 🟢 **Real-time MCP toggle**: disable → the loader entry is disposed (connection closed + all `mcp__<server>__*` tools unregistered), schema tokens freed instantly; enable → reconnect + tools restored, **no DSH restart**.
-- 🧠 **Skill toggle**: injects/removes `disable-model-invocation: true` in SKILL.md frontmatter; the model catalog updates in real time.
-- 🤖 **AI middle layer (optional)**: hidden servers stay invisible to the model; the model wakes tools on demand via `dsh_mcp_search` / `dsh_mcp_call`, auto-reaped after 30s idle; your manual toggles are never overridden by the model.
-- ⏱️ **Prompt Cache friendly**: manual toggles can apply **immediately** or **at next session** (zero cache invalidation, zero extra fees); on-demand middle-layer calls never trigger a cache miss.
-- 📁 **Project-level MCP & tool-level disable**: reads workspace-specific `.dsh/mcps` (visible only to that workspace's sessions); individual tools can be disabled inside a server — filtered from search, rejected on call.
-- ➕ **Quick migration & skill creation**: paste Claude Code / Codex `mcpServers` JSON to convert and import in one click; create skills right in the panel.
+- **No raw MCP tools on the model surface** — PTC `run_code.tools` contains zero `mcp__*` entries.
+- **Four discovery levels** — empty catalog; one-server summary with total count and at most 5 previews; top-K within one server; global top-K. Full lists require explicit `all:true` and are paginated.
+- **Bounded output** — search defaults to 8 hits, max 10. Full-list pages default to 20, max 50. A 173-tool server can be summarized in about 2 KB rather than returning all schemas.
+- **Server-side dispatch** — `dsh_mcp_call` uses the plugin's agentless `ctx.tools.execute` path, so calling MCP never changes the tool list between requests.
+- **Live official status** — rows expose `connected / connecting / reconnecting / failed` and the real tool count from `mcpManager.list()`, not the old configuration-carrier flags.
+- **Clean modern UI** — four live metric cards, compact expandable server cards with filter, per-tool and bulk disabling, and a “More configuration…” editor for command / args / env / cwd / url / headers. Follows host light/dark themes.
+- **Skills in the same page** — list/manage skills and their model-invocation state, or create a new skill.
+- **Import helpers** — paste Claude Code / Codex `mcpServers` JSON for preview/import; project-level `.dsh/mcps` and tool-level disabling are preserved.
 
-## 📦 Installation & Upgrade
+## Compatibility & release status
 
-> 🎯 **Requires** DSH `0.2.1-rc.2` or later.
-> ⚠️ **Important**: you **must restart `dsh web`** after installing or upgrading the plugin (the bundle injection layer is composed only at host startup).
+| | |
+| --- | --- |
+| Branch | `feat/0.3.0-semantic-a` · **0.8.2 unreleased** |
+| Target host | DeepSeek Harness **0.3.0-rc.x** (requires official `mcpManager` and `tools.restrict`) |
+| Live verification | DSH `0.3.0-rc.5` Web on Windows, Node `v26.13.1`, real profile with 9 MCP servers / 308 tools |
+| Node requirement | `>=22.19` |
+| License | MIT |
 
-### 1. Git source (recommended / latest features)
+> [!IMPORTANT]
+> This is an **unreleased development version**. GitHub `main` and npm `latest` are still the old `0.6.0` architecture (manual server toggles and optional middle layer). They do **not** include the behavior, live status or UI documented here. Try the feature branch explicitly below; wait for a stable release for production.
 
-Run in a DSH profile directory (e.g. `~/.dsh/profiles/web`):
+## Install
 
-```sh
-dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#main"
-```
+### Git feature branch (recommended for early testing)
 
-Prebuilt artifacts are committed (`lib/`), no local build needed. **Upgrade**: run `pnpm update dsh-mcp-skill-panel` in the profile directory to pull the latest build.
-
-> ⚠️ `pnpm add` does **not re-resolve the same git spec** — upgrading a git-source install requires `pnpm update`; repeating `pnpm add` will not fetch new code.
-
-### 2. npm package
-
-```sh
-pnpm add dsh-mcp-skill-panel@latest
-```
-
-> ⚠️ The npm `latest` tag is **0.6.0**, behind this branch's **0.7.0** (the PTC adaptation and other new features are not in it) — use the git source above for 0.7.0.
-
-### 3. Local development link
+Built `lib/` artifacts are committed, so no build is required inside the profile:
 
 ```sh
-npm run build && node scripts/deploy-link.mjs    # or combined: node scripts/deploy-link.mjs --build
+dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#feat/0.3.0-semantic-a"
 ```
 
-The script deploys the build into `.deploy/` (outside the repo tree, so the dev `node_modules` cannot shadow `@deepseek-ai/*` resolution) and creates a Junction link in the profile directory — follow the script's instructions.
+**Restart `dsh web`** after installing or upgrading. If this Git source was already installed, `pnpm update dsh-mcp-skill-panel` or reinstall the ref before restarting — `pnpm add` does not re-resolve a Git branch for an existing spec.
 
-## 🚀 Quick Start
+### npm
 
-1. **Open the panel**: after restarting DSH, open the web page — "MCP & Skill Manager" appears on the left of the Settings page.
-2. **Manage MCP**: in the "MCP Servers" tab check status and token usage, toggle with one click; expand a row's tool list to disable tools individually.
-3. **Turn on the AI middle layer**: flip the "AI Middle Layer" switch — in-scope MCP servers are hidden from the model, which searches and calls them on demand.
-4. **Import external config**: "Add MCP" → paste `mcpServers` JSON; env vars and transport types are detected automatically; import as global or project-level.
+**Do not install from npm expecting 0.8.2.** npm `latest` is still `0.6.0` and lacks Semantic A. This section will be updated when this branch is released.
 
-## 🏗️ Operation Modes & AI Middleware
+### Local development / link install
 
-| Mode | Switch | Model-facing behavior | Best for |
-| --- | --- | --- | --- |
-| **Mode 1: direct** | `autoManage: false` | Native tools (`mcp__*`) of every enabled MCP are injected directly | Fixed toolset, latency-sensitive |
-| **Mode 2: middle layer** | `autoManage: true` | Tools of in-scope MCP servers are hidden; only `dsh_mcp_search` / `dsh_mcp_call` are exposed | Many MCP servers, tight context budget |
+```sh
+npm run build
+node scripts/deploy-link.mjs
+```
 
-### `middleLayerHides`: middle-layer hidden range (default `'all'`)
+The deploy script copies the build outside the repository and links host `@deepseek-ai/*` packages from the profile so two copies of host services cannot coexist. Follow its profile-link and restart instructions.
 
-| Value | Panel label | Semantics |
+### First run
+
+- The bundled `cordis.patch.yml` only inserts the plugin. **The AI middle layer is always enabled**; there is no master switch to find.
+- Existing MCP rows are configuration carriers mounted by the official manager. Per-server manual enable/disable buttons were removed.
+- Some servers need a user approval for every new connection, e.g. **sandboxie**. Approve its prompt; once connected its real status and tool count appear.
+- A server can be **Connected · no tools** (for example codegraph with `toolCount=0`). That is the MCP server offering no tools, not a mount failure — check its command, cwd, index or upstream service.
+
+## Using the panel
+
+- **Runtime**: actually connected servers / discovered servers.
+- **Available tools**: sum for connected servers with tool count > 0.
+- **Model exposure**: Progressive; **Direct MCP declarations** is 0, only search/call entry points remain.
+- **Servers**: compact cards with real status, middle-layer badge, tool count and transport. Click a row to expand tools, filter by tool name/description, disable individually or in bulk.
+- **Advanced settings** (collapsed by default): per-model routing and tool budget only. The old master switch, hide-scope radio and manual-toggle apply timing were removed.
+
+> **Per-model routing** is an optional escape hatch: default “follow master” uses progressive disclosure for everything; “force off” makes that specific model see native tools. Leave it empty if every model must use the middle layer.
+
+### Example model flow
+
+1. `dsh_mcp_search({})` — discover installed servers.
+2. `dsh_mcp_search({ server: "calcmcp" })` — total count plus five previews.
+3. `dsh_mcp_search({ server: "calcmcp", query: "symbolic", topK: 1 })` — one complete schema.
+4. `dsh_mcp_call({ server: "calcmcp", tool: "symbolic_tool", arguments: { operation: "simplify", expression: "…", variable: "x" } })` — execute.
+
+`arguments` must be a JSON **object**, not a JSON string. Bare tool names or full `mcp__<server>__<tool>` names are accepted.
+
+## Verified behavior (0.8.2 live profile)
+
+| Observation | Result |
+| --- | --- |
+| Visible tools / raw `mcp__*` tools | 55 / **0** |
+| Managed servers | 9 / 9 connected |
+| Tool-bearing servers | 8, total **308 tools** |
+| Empty catalog | concise summary of 9 servers, about 2 KB |
+| `cheatengine` summary | 173 tools → total + 5 names, about 2 KB, no schema array |
+| Search bounds | server-scoped topK=1 → one complete schema; global default 8, capped at 10 |
+| Dispatch samples | everything.echo ~10ms; calcmcp.symbolic_tool ~175ms; sandboxie.box_list ~36ms returned four boxes |
+
+> Counts are a snapshot of that profile. “Stable declarations” means the model-visible tool set does not churn; control-tool definitions and tool results still consume context. Actual latency depends on your machine and MCP backends.
+
+## Semantic A in one table
+
+| Concern | Old architecture (≤0.7.x / npm 0.6.0) | This branch 0.8.2 |
 | --- | --- | --- |
-| `'disabled'` | Manually disabled servers only | Tools of disabled servers are not exposed; **enabled servers' tools are fully exposed for direct calls** |
-| `'all'` | All MCP servers | **No server tools are exposed at all**; the model takes everything through `dsh_mcp_search` / `dsh_mcp_call` |
+| Connection lifecycle | loader `entry.update` toggled servers manually | official `ctx.mcpManager` keeps them resident |
+| Visibility | custom assembly filters / SDK masking / guards | official per-agent `tools.restrict({ deny })` |
+| Manual MCP switches | present; disable meant unload | **removed**; resident and reached through the middle layer |
+| Master switch / hide scope | optional middle layer, disabled-only or all | **removed**; fixed to enabled + hide all `mcp__*` |
+| Catalog | old scope-dependent snapshot | collected from unrestricted real registrations, grouped by actual `mcp__<server>__` schemas |
+| Temporary wake / idle unload | per-call enable/disable churn | resident by default; legacy knobs not exposed |
 
-> This setting only changes this turn's assembly visibility — the tool registry and the `dsh_mcp_call` execution path are unaffected. See [docs/architecture.md](./docs/architecture.md) for the assembly filter and call sequence.
+Server-toggle cache warnings are gone with the toggles. Skills remain an independent catalog with their own invocation settings.
 
-## 🤖 Behavior under PTC (`mode: ptc`)
+## Configuration
 
-Since DSH `0.2.1-rc.2`, an agent preset can set `mode: ptc`: the model can only call `run_code` directly, and MCP tools move into the `tools:sdk` prompt section (no longer through `assembly.tools`). This plugin's hiding applies to the `tools:sdk` section **as well** — in-scope MCP tools do not enter the SDK tool table under PTC either; the middle layer's inner dispatch (`dsh_mcp_call` executing an MCP tool) carries `parent` / `rootCallId`, satisfying PTC's nested-call convention, and direct-call interception is unchanged.
+Only two ordinary settings remain under **Advanced**:
 
-## ⏱️ Timing & Prompt Cache
+| Setting | Meaning |
+| --- | --- |
+| Per-model routing | provider/model → provider → default. Inherit, force on or force off. Force off bypasses the middle layer for that model; unset means all progressive |
+| Tool budget | advisory warning threshold for all tools (including non-MCP); empty disables the warning |
 
-| Setting | Takes effect | Prompt Cache impact | Recommended when |
-| --- | --- | --- | --- |
-| **Immediate** (default) | Next conversation turn | The session's prefix cache is invalidated (miss rate ≈ 5–12.5× the hit rate) | You must free context or gain tools right now |
-| **Next session** | Before the first request of a new session / on restart | **Zero invalidation, zero extra cost** | Routine maintenance, cost-sensitive |
+Old Host fields `autoManage`, `middleLayerHides` and `applyMode` are accepted only for compatibility; startup no longer uses them to disable the middle layer or switch back to partial hiding. No extra config is needed on a fresh install. State/catalog live under `~/.dsh/dsh-mcp-skill-panel/`.
 
-> On-demand calls through the AI middle layer never trigger a cache miss. See [docs/prompt-cache.md](./docs/prompt-cache.md).
+## Known boundaries
 
-## 🔌 HTTP API Overview
+<details><summary><b>Status and availability</b></summary>
 
-The plugin serves the `/api/mcp-skill-panel` prefix (write operations require the `x-panel-token` header):
+- **Connected with zero tools**: handshake succeeded but the server published no tools (codegraph in the sampled profile). Check that MCP's command, cwd, index and logs; a manual toggle is not the answer.
+- **Manual connection approval**: sandboxie and similar servers may require a fresh user approval per connection; tools register only after approval.
+- **Freshness**: tool/connection changes invalidate cached views through `mcp-manager/status` and `tools/change`.
+- Startup is asynchronous: preset rows and child processes settle from connecting to connected within seconds.
 
-| Method | Path | Description |
-| --- | --- | --- |
-| GET | `/state?session=<id>&part=<mcp\|skills\|all>` | Snapshot of MCP & skill listings (session-scoped filtering supported) |
-| POST | `/mcp/toggle` | `{ entryId, disabled }` toggles a single MCP server |
-| POST | `/mcp/toolBulk` | `{ serverName, disabled, toolNames? }` bulk-enables/disables tools |
-| GET/POST | `/config` | Read/write panel config (`autoManage` / `applyMode` / `middleLayerHides` / `toolBudget`) |
-| GET | `/models` | Provider/model directory of the host LLM (per-model routing supported) |
+</details>
 
-> Full endpoint reference, quick-migration endpoints and ops/diagnostic endpoints: [docs/api.md](./docs/api.md).
+<details><summary><b>Hiding and dispatch</b></summary>
 
-## ⚠️ Important Notes & Limitations
+- Semantic A requires `ctx.mcpManager` and `ctx.tools.restrict` from DSH 0.3.0-rc.x. Older hosts must stay on the old main/npm line.
+- Official `restrict` does not hide tools dynamically registered in an agent's own scope. This plugin does not use native on-demand declarations for managed servers; they are registered under the manager and covered by one deny baseline.
+- Agentless `ctx.tools.execute` is the execution channel used by `dsh_mcp_call`. Model visibility and tool reachability are separate.
+- Tool-level disabling is preserved and affects the effective searchable/callable catalog.
 
-- **Global preset scope**: toggles act at the preset layer — one server's switch affects all sessions under that preset.
-- **Unregistered ≠ not enabled**: the "Not registered" badge means the child process is running but registered zero tools (missing project index, unreachable endpoint, etc.); the tool list under the card comes from the catalog snapshot.
-- **Restart boundary**: plugin updates and config-intent materialization need a DSH restart to complete.
-- **Control-tool arguments must be a JSON object**: a string form for `dsh_mcp_call`'s `arguments` is rejected up front by argument validation.
-- **Known conflict with auto-review**: when the "auto review" preset (`dsh-experimental-auto-review`) is enabled, the middle layer's inner dispatch trips AR's PTC-convention check and fails; **this plugin does not patch AR** — waiting on upstream.
-- More caliber boundaries and limitations: the "Known limitations (detailed)" section of [docs/architecture.md](./docs/architecture.md).
+</details>
 
-## 🛠️ Development
+<details><summary><b>What was not soak-tested</b></summary>
 
-Dependencies are fully self-contained — no local DSH closure needed:
+- Verified live: resumed-agent hiding, nine managed servers, search→dispatch, catalog pruning after removing exa/mimo-image, dark theme and live status cards.
+- Phase2 idle unload is opt-in, off by default, and has **not** had a long timed soak; avoid enabling it in critical environments.
+- Latency figures are one-machine samples, not a performance promise.
+
+</details>
+
+## Development
 
 ```sh
-npm install --legacy-peer-deps --ignore-scripts   # install dependencies
-npm run typecheck                                 # TypeScript type check
-npm run build                                     # tsdown build + tsc declarations
-npm run verify                                    # artifact integrity & architecture guards
-npm run selftest:mcp                              # core pure-logic unit tests
+npm run typecheck
+npm run build
+npm run verify
+npm run selftest:mcp
+npm run selftest:rowconfig
+npm run selftest:pending
+npm run selftest:inner
 ```
 
-> **lib/ artifacts are rebuilt by GitHub Actions** (committed back on `main` push) — see [docs/ci-build.md](./docs/ci-build.md).
+Sources live in `src/`; the Web client is under `src/client/` (`views.tsx`, `theme.ts`, `locales.ts`). Built `lib/` is committed on this branch. For real UI checks, verify with the authenticated DSH settings page plus live `/api/mcp-skill-panel/state`, not configuration carrier flags alone.
 
-## 📋 Changelog
+## History & license
 
-For version history, breaking changes and past fixes see **[CHANGELOG.md](./CHANGELOG.md)**.
-Current development version **0.7.0 (unreleased)**: PTC middle-layer adaptation (inner dispatch carries `parent`/`rootCallId`), `tools:sdk` section hiding under PTC (`middleLayerHides`), adaptation to `dsh-agent-preset-registry@0.2.1` (`livePresetMounts` removed), peer widened to `dsh-scope ^0.2.0-rc.2`, README refactor.
-
-## 📄 License
-
-[MIT](./LICENSE) © lilyblessing
+- See [CHANGELOG.md](./CHANGELOG.md) for version history. Older deep design/API documents under `docs/` describe historical architecture; this README and current source are authoritative.
+- [MIT](./LICENSE) © lilyblessing

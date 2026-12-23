@@ -169,7 +169,7 @@ export interface Config {
 }
 
 export const Config: Schema<Config> = Schema.object({
-  autoManage: Schema.boolean().description('MCP 中间层控制（停用的 MCP 经 dsh_mcp_search/dsh_mcp_call 按需调用）').default(false),
+  autoManage: Schema.boolean().description('兼容旧配置：语义甲中间层由产品固定启用，运行时忽略 false').default(true),
   keepAliveMs: Schema.number().min(1000).description('MCP 保活空闲回收窗口（ms）').default(30_000),
   idleUnload: Schema.boolean().description('语义甲 Phase2：闲置卸载（opt-in；默认 false 常驻）').default(false),
   searchLimitDefault: Schema.number().min(1).description('dsh_mcp_search 缺省 top-K').default(8),
@@ -811,7 +811,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     persisting: false,
     loaded: false,
     // 初始值由下方 applyAutoManage 赋值（control/controller 构建后）
-    autoManage: false,
+    autoManage: true,
     autoManageByRoute: {},
     middleLayerHides: 'all',
     autoManageMounted: false,
@@ -1145,16 +1145,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
     'mcp-skill-panel: autoManage teardown',
   )
-  // 初始：config 默认 → state.json 的面板值覆盖（异步，立即生效）。
-  catalogRuntime.applyAutoManage(Boolean(config.autoManage), {}, 'all')
+  // 语义甲产品形态：中间层是唯一起点，始终挂载、始终隐藏全部 MCP（不再受旧 autoManage/hides 偏好影响）。
+  // state.json 只保留按模型覆盖表；旧 master/hides 字段仅兼容读取，不参与生效值。
+  catalogRuntime.applyAutoManage(true, {}, 'all')
   // 去冗余重挂（保留分支原语义）：state.json 的 (总开关, 覆盖表, 隐藏范围) 与刚应用的
   // 三元组完全相同时不重挂 —— applyAutoManage 会 dispose/register 控制工具 → tools/change
   // → 全会话前缀 100% miss（评审 §3-I 红线）。PR 在此处是无条件重挂，移植时改回守卫。
-  let appliedKey = JSON.stringify([Boolean(config.autoManage), {}, 'all'])
+  let appliedKey = JSON.stringify([true, {}, 'all'])
   void readState().then((state) => {
-    const master = typeof state.config?.autoManage === 'boolean' ? state.config.autoManage : Boolean(config.autoManage)
+    const master = true
     const byRoute = stateAutoManageByRoute(state)
-    const hides = stateMiddleLayerHides(state)
+    const hides = 'all' as const
     const key = JSON.stringify([master, byRoute, hides])
     if (key === appliedKey) return
     appliedKey = key
