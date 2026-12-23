@@ -98,8 +98,20 @@ export interface Config {
     serverSummary?: Record<string, string>;
 }
 export declare const Config: Schema<Config>;
+/**
+ * 读当前所有 MCP server 的真实运行态。mcpManager 的 statuses 是官方连接真值；
+ * 原生 loader 行（若仍启用）不在 manager 中，则以当前工具表实际注册的工具数为准，
+ * 不再让旧 catalog 快照或 fiber 状态伪装成可用。纯读，不触发连接或注册。
+ */
+export declare function readMcpRuntimeStatus(ctx: Context): Record<string, LiveMcpRuntime>;
 /** part=all（缺省）时的完整响应 */
 export type RuntimeState = McpView & SkillsView;
+/** 官方 mcpManager 报告的单 server 运行时快照（面向前端只读，不含配置/凭据）。 */
+export interface LiveMcpRuntime {
+    state: string;
+    toolCount?: number;
+    lastError?: string;
+}
 /** 私有 catalog 内存态 + 持久化。 */
 export interface CatalogRuntime {
     catalog: Catalog;
@@ -107,6 +119,8 @@ export interface CatalogRuntime {
     persisting: boolean;
     /** 磁盘加载是否已完成（完成前跳过采集，防止空快照覆盖磁盘 last-good）。 */
     loaded: boolean;
+    /** 实时 MCP 托管状态：由官方 mcpManager.list() 读取，原生行以实际工具注册为准。 */
+    runtimeStatus: () => Record<string, LiveMcpRuntime>;
     /** AI 中间层总开关当前值（面板可动态切换）。 */
     autoManage: boolean;
     /** 按模型覆盖表当前值（键为 provider 或 provider/model；P3b）。 */

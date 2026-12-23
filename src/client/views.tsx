@@ -8,6 +8,7 @@ import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddMcpModal } from './add-mcp'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
+import { PANEL_CSS } from './theme'
 
 interface Props {
   /** 由 locale 插槽注入：NS 字典的翻译函数 */
@@ -456,6 +457,66 @@ const CACHE_WARN_MAX_TOKENS = 10_000
 // P0 警示条自动消失时长（ms）。
 const CACHE_WARN_AUTO_DISMISS_MS = 12_000
 
+type RuntimeTone = 'ok' | 'warn' | 'error' | 'blue' | 'muted'
+
+/** 把 mcpManager 的真实状态映射成面向用户的一枚简洁状态胶囊。旧字段只作无运行时信息时的回退。 */
+function runtimeView(row: McpRow, t: Props['t']): { label: string; tone: RuntimeTone; title?: string } {
+  const count = row.runtimeToolCount ?? row.tools
+  switch (row.runtimeState) {
+    case 'connected':
+      return count > 0
+        ? { label: t('ri.v2.connected'), tone: 'ok' }
+        : { label: t('ri.v2.connectedNoTools'), tone: 'warn', title: t('ri.v2.noToolsExposed') }
+    case 'connecting': return { label: t('ri.v2.connecting'), tone: 'blue' }
+    case 'reconnecting': return { label: t('ri.v2.reconnecting'), tone: 'warn', title: row.runtimeError }
+    case 'waiting-credentials':
+    case 'waiting-authorization': return { label: t('ri.v2.waiting'), tone: 'warn', title: row.runtimeError }
+    case 'failed':
+    case 'closed': return { label: t('ri.v2.failed'), tone: 'error', title: row.runtimeError }
+    case undefined:
+      if (row.unregistered) return { label: t('ri.statusUnregistered'), tone: 'error', title: t('ri.statusUnregisteredHint') }
+      if (row.status === 'active') return { label: t('ri.v2.connected'), tone: 'ok' }
+      if (row.status === 'failed') return { label: t('ri.v2.failed'), tone: 'error' }
+      return { label: t('ri.v2.unknown'), tone: 'muted' }
+    default: return { label: t('ri.v2.unknown'), tone: 'muted', title: row.runtimeError }
+  }
+}
+
+/** 面板顶部只展示四个真值指标：连接、工具、暴露方式、模型可见 MCP 声明数。 */
+function RuntimeOverview({ state, t }: { state: McpView; t: Props['t'] }): React.ReactElement {
+  const rows = state.mcp
+  const connected = rows.filter((r) => r.runtimeState === 'connected').length
+  const toolRows = rows.filter((r) => r.runtimeState === 'connected' && (r.runtimeToolCount ?? 0) > 0)
+  const tools = toolRows.reduce((n, r) => n + (r.runtimeToolCount ?? r.tools), 0)
+  const progressive = state.autoManageActive.on && state.autoManageMounted && state.middleLayerHides === 'all'
+  const mode = progressive ? t('ri.v2.mProgressive') : t('ri.v2.mDirect')
+  const modeHint = progressive ? t('ri.v2.mProgressiveHint') : t('ri.v2.mDirectHint')
+  return (
+    <div className="ri-overview" aria-label={t('ri.mcpTab')}>
+      <div className="ri-metric ri-metric--accent">
+        <div className="ri-metricTop"><i />{t('ri.v2.mRuntime')}</div>
+        <div className="ri-metricValue">{connected}<small>/ {rows.length}</small></div>
+        <div className="ri-metricFoot">{t('ri.v2.mRuntimeHint', { connected, total: rows.length })}</div>
+      </div>
+      <div className="ri-metric">
+        <div className="ri-metricTop"><i />{t('ri.v2.mTools')}</div>
+        <div className="ri-metricValue">{tools}</div>
+        <div className="ri-metricFoot">{t('ri.v2.mToolsHint', { servers: toolRows.length })}</div>
+      </div>
+      <div className="ri-metric">
+        <div className="ri-metricTop"><i />{t('ri.v2.mExposure')}</div>
+        <div className="ri-metricValue">{mode}</div>
+        <div className="ri-metricFoot">{modeHint}</div>
+      </div>
+      <div className="ri-metric">
+        <div className="ri-metricTop"><i />{t('ri.v2.mDeclared')}</div>
+        <div className="ri-metricValue">{progressive ? '0' : tools}</div>
+        <div className="ri-metricFoot">{progressive ? t('ri.v2.mDeclaredHint') : t('ri.v2.mDirectHint')}</div>
+      </div>
+    </div>
+  )
+}
+
 export function RuntimeInventorySection(props: Props): React.ReactElement {
   const { t } = props
   // 会话透传（0.6.0）：可用时把「当前会话」带给 host（/state、/models、/skill/toggle、
@@ -738,31 +799,41 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
 
   const view = tab === 'mcp' ? mcp : skills
 
+  const mv = tab === 'mcp' ? (mcp as McpView | null) : null
+  const sv = tab === 'skill' ? (skills as SkillsView | null) : null
   return (
-    <div style={C.page}>
-      <div style={C.header}>
-        <div>
-          <h2 style={C.title}>{t('ri.nav')}</h2>
-          <p style={C.meta}>
-            {view ? `${t('ri.preset')}: ${view.preset ?? '—'} · ${t('ri.session')}: ${view.sessionId ?? '—'}` : ''}
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {tab === 'mcp' && (
-            <button type="button" style={C.refresh} onClick={() => setShowAdd(true)}>
-              {t('ri.addMcp')}
-            </button>
+    <div className="ri-shell">
+      <style>{PANEL_CSS}</style>
+      <div className="ri-header">
+        <div className="ri-heading">
+          <div className="ri-headline">
+            <h2 className="ri-title">{t('ri.nav')}</h2>
+            {mv && mv.autoManageMounted && (
+              <span className="ri-liveChip"><i />{t('ri.v2.live')}</span>
+            )}
+          </div>
+          {view && (
+            <p className="ri-meta">
+              <span>{t('ri.preset')} <b>{view.preset ?? '—'}</b></span>
+              <span className="ri-sep">·</span>
+              <span>{t('ri.session')} <code title={view.sessionId ?? ''}>{view.sessionId ? `${view.sessionId.replace(/^session-/, '').slice(0, 8)}…` : '—'}</code></span>
+            </p>
           )}
-          {tab === 'skill' && (
-            <button type="button" style={C.refresh} onClick={() => setShowAddSkill(true)}>
-              {t('ri.addSkill')}
+        </div>
+        <div className="ri-actions">
+          {tab === 'mcp' ? (
+            <button type="button" className="ri-btn ri-btn--primary" onClick={() => setShowAdd(true)}>
+              <span className="ri-btnGlyph" aria-hidden="true">＋</span>{t('ri.addMcp')}
+            </button>
+          ) : (
+            <button type="button" className="ri-btn ri-btn--primary" onClick={() => setShowAddSkill(true)}>
+              <span className="ri-btnGlyph" aria-hidden="true">＋</span>{t('ri.addSkill')}
             </button>
           )}
           <button
             type="button"
-            style={C.refresh}
+            className="ri-btn"
             onClick={() => {
-              // 手动刷新前先 flush 积压的批量 toggle，避免读到申请前状态
               void flushMcpBatch()
               if (tab === 'mcp') loadMcp()
               else loadSkills()
@@ -773,23 +844,22 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
         </div>
       </div>
 
-      <div style={C.tabs} role="tablist">
-        <button type="button" role="tab" aria-selected={tab === 'mcp'} style={C.tab(tab === 'mcp')} onClick={() => setTab('mcp')}>
+      <div className="ri-tabs" role="tablist" aria-label={t('ri.nav')}>
+        <button type="button" role="tab" aria-selected={tab === 'mcp'} className="ri-tab" onClick={() => setTab('mcp')}>
           {t('ri.mcpTab')}
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'skill'} style={C.tab(tab === 'skill')} onClick={() => setTab('skill')}>
+        <button type="button" role="tab" aria-selected={tab === 'skill'} className="ri-tab" onClick={() => setTab('skill')}>
           {t('ri.skillTab')}
         </button>
       </div>
 
-      {error && <div style={C.error}>{error}</div>}
+      {error && <div className="ri-alert ri-alert--severe" role="alert">{error}</div>}
 
       {warn && (
-        <div style={{ ...C.warn, ...(warn.severe ? C.warnSevere : {}) }} role="status">
+        <div className={`ri-alert${warn.severe ? ' ri-alert--severe' : ''}`} role="status">
           <span>{warn.text}</span>
           <button
             type="button"
-            style={C.warnDismiss}
             onClick={() => {
               if (warnTimer.current) clearTimeout(warnTimer.current)
               setWarn(null)
@@ -800,37 +870,51 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
         </div>
       )}
 
-      {!view && !error && <div style={C.empty}>{t('ri.loading')}</div>}
+      {!view && !error && <div className="ri-emptyState">{t('ri.loading')}</div>}
 
-      {view && tab === 'mcp' && (
+      {mv && (
         <>
+          <RuntimeOverview state={mv} t={t} />
           <AutoManageCard
-            on={(view as McpView).autoManage}
-            hides={(view as McpView).middleLayerHides}
-            mounted={(view as McpView).autoManageMounted}
+            on={mv.autoManage}
+            hides={mv.middleLayerHides}
+            mounted={mv.autoManageMounted}
             busy={Boolean(busy.autoManage)}
             t={t}
             onToggle={toggleAutoManage}
             loadMcp={loadMcp}
           />
-          <RouteOverridesCard state={view as McpView} t={t} loadMcp={loadMcp} session={currentSession} />
-          <ApplyTimingCard
-            applyMode={applyMode}
-            hasPending={hasPending}
-            busy={Boolean(busy.applyMode)}
-            t={t}
-            onModeChange={setApplyMode}
-            loadMcp={loadMcp}
-            ensureToken={ensureToken}
-            setError={setError}
-            showWarn={showWarn}
-            setBusy={setBusy}
-          />
-          <McpPanel state={view as McpView} t={t} busy={busy} onToggle={toggleMcp} statusOf={mcpStatus} applyMode={applyMode} loadMcp={loadMcp} session={currentSession} />
+          <McpPanel state={mv} t={t} busy={busy} onToggle={toggleMcp} statusOf={mcpStatus} applyMode={applyMode} loadMcp={loadMcp} session={currentSession} />
+          <details className="ri-advanced">
+            <summary>
+              <span className="ri-advGlyph" aria-hidden="true">⚙</span>
+              <span className="ri-advText">
+                <span className="ri-advTitle">{t('ri.v2.advancedTitle')}</span>
+                <span className="ri-advSub">{t('ri.v2.advancedSub')}</span>
+              </span>
+              <span className="ri-advChev" aria-hidden="true">⌄</span>
+            </summary>
+            <div className="ri-advBody">
+              <BudgetCard state={mv} t={t} loadMcp={loadMcp} />
+              <RouteOverridesCard state={mv} t={t} loadMcp={loadMcp} session={currentSession} />
+              <ApplyTimingCard
+                applyMode={applyMode}
+                hasPending={hasPending}
+                busy={Boolean(busy.applyMode)}
+                t={t}
+                onModeChange={setApplyMode}
+                loadMcp={loadMcp}
+                ensureToken={ensureToken}
+                setError={setError}
+                showWarn={showWarn}
+                setBusy={setBusy}
+              />
+            </div>
+          </details>
         </>
       )}
 
-      {view && tab === 'skill' && <SkillPanel state={view as SkillsView} t={t} busy={busy} onToggle={toggleSkill} />}
+      {sv && <div className="ri-legacy"><SkillPanel state={sv} t={t} busy={busy} onToggle={toggleSkill} /></div>}
 
       {showAdd && (
         <AddMcpModal
@@ -894,60 +978,60 @@ function AutoManageCard(props: {
   // 启用中=红「停用」、停用中=绿「启用」。注意 C.toggle 的参数语义是 disabled
   // （停用=绿），直接传 on 会得到相反效果 —— 必须反转传参 C.toggle(!on)。
   return (
-    <div style={C.card}>
-      <div style={C.cardTop}>
-        <h3 style={C.cardTitle}>
-          {t('ri.autoManageTitle')}
-          <Badge
-            color={on ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-tertiary)'}
-            bg={on ? 'var(--dsw-alias-state-success-tertiary)' : 'var(--dsw-alias-bg-layer-2)'}
-          >
-            {on ? t('ri.autoManageOn') : t('ri.autoManageOff')}
-          </Badge>
-        </h3>
-        <button
-          type="button"
-          style={{ ...C.toggle(!on), ...(busy ? C.toggleDisabled : {}) }}
-          disabled={busy}
-          onClick={onToggle}
-        >
-          {busy ? t('ri.pending') : on ? t('ri.disable') : t('ri.enable')}
-        </button>
+    <section className="ri-feature" aria-label={t('ri.autoManageTitle')}>
+      <div className="ri-featureIcon" aria-hidden="true">✦</div>
+      <div className="ri-featureBody">
+        <div className="ri-featureHead">
+          <h3 className="ri-featureTitle">{t('ri.autoManageTitle')}</h3>
+          <span className={`ri-pill ${on ? 'ri-pill--ok' : 'ri-pill--muted'}`}>
+            <i />{on ? t('ri.autoManageOn') : t('ri.autoManageOff')}
+          </span>
+        </div>
+        <p className="ri-featureDesc">{on ? t('ri.v2.autoOnDesc') : t('ri.v2.autoOffDesc')}</p>
+        {showHides && (
+          <>
+            <div className="ri-choice">
+              <span className="ri-choiceLabel">{t('ri.hidesLabel')}</span>
+              <div className="ri-seg" role="group" aria-label={t('ri.hidesLabel')}>
+                <button
+                  type="button"
+                  className="ri-segBtn"
+                  aria-pressed={hides === 'disabled'}
+                  disabled={hidesBusy}
+                  onClick={() => void setHides('disabled')}
+                >
+                  {t('ri.hidesDisabled')}
+                </button>
+                <button
+                  type="button"
+                  className="ri-segBtn"
+                  aria-pressed={hides === 'all'}
+                  disabled={hidesBusy}
+                  onClick={() => void setHides('all')}
+                >
+                  {t('ri.hidesAll')}
+                </button>
+              </div>
+            </div>
+            <p className="ri-choiceHint">{hides === 'all' ? t('ri.v2.hidesAllDesc') : t('ri.v2.hidesDisabledDesc')}</p>
+            {hidesErr && <div className="ri-alert ri-alert--severe" role="alert">{hidesErr}</div>}
+          </>
+        )}
       </div>
-      <p style={C.cardDesc}>{on ? t('ri.autoManageDescOn') : t('ri.autoManageDescOff')}</p>
-      {/* 0.6.0 特性 5a：中间层隐藏范围。'all' 时连已启用的 server 也从模型面隐藏
-          （server 保持运行，中间层未生效的模型照旧直连）。 */}
-      {showHides && (
-        <>
-          <div style={{ ...C.routeRow, borderTop: 0 }}>
-            <span style={C.routeName}>{t('ri.hidesLabel')}</span>
-            <span style={{ display: 'flex', gap: 4 }}>
-              <button
-                type="button"
-                style={{ ...C.routeSeg(hides === 'disabled'), ...(hidesBusy ? C.toggleDisabled : {}) }}
-                disabled={hidesBusy}
-                onClick={() => void setHides('disabled')}
-              >
-                {t('ri.hidesDisabled')}
-              </button>
-              <button
-                type="button"
-                style={{ ...C.routeSeg(hides === 'all'), ...(hidesBusy ? C.toggleDisabled : {}) }}
-                disabled={hidesBusy}
-                onClick={() => void setHides('all')}
-              >
-                {t('ri.hidesAll')}
-              </button>
-            </span>
-          </div>
-          <p style={C.hint}>{hides === 'all' ? t('ri.hidesDescAll') : t('ri.hidesDescDisabled')}</p>
-          {hidesErr && <div style={C.error}>{hidesErr}</div>}
-        </>
-      )}
-    </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={t('ri.autoManageTitle')}
+        className="ri-switch"
+        disabled={busy}
+        onClick={onToggle}
+      >
+        <span />
+      </button>
+    </section>
   )
 }
-
 /** `/models` 返回的 provider 目录项（前端只消费 providers；其余字段留给调用方/自测）。 */
 interface RouteProviderEntry {
   provider: string
@@ -1505,6 +1589,7 @@ function McpPanel(props: {
   const [toolNote, setToolNote] = useState<string | null>(null)
   // 0.6.0「更多配置」：点开哪一行（null = 关闭）
   const [cfgRow, setCfgRow] = useState<McpRow | null>(null)
+  const [serverFilter, setServerFilter] = useState('')
   // 工具预算红线：与展示的数同源（toolsAllEnabled，口径见 BudgetCard）
   const overBudget = state.toolBudget !== null && state.toolsAllEnabled > state.toolBudget
 
@@ -1576,247 +1661,157 @@ function McpPanel(props: {
       .finally(() => setToolBusy((prev) => ({ ...prev, [key]: false })))
   }, [])
 
+  const needle = serverFilter.trim().toLowerCase()
+  const visibleRows = needle.length === 0
+    ? state.mcp
+    : state.mcp.filter((row) => row.serverName.toLowerCase().includes(needle)
+      || (row.transport ?? '').toLowerCase().includes(needle)
+      || (row.toolList ?? []).some((tool) => tool.name.toLowerCase().includes(needle)))
+  const viaMiddle = state.autoManageActive.on && state.autoManageMounted
   return (
     <>
-      <div style={C.stats}>
-        <div style={C.stat}>
-          <span style={C.statValue}>{state.mcpTotal}</span>
-          <span style={C.statLabel}>{t('ri.statMcpServers', { n: state.mcpTotal })}</span>
-        </div>
-        <div style={C.stat}>
-          <span style={C.statValue}>{state.mcpDisabled}</span>
-          <span style={C.statLabel}>{t('ri.statMcpDisabled', { n: state.mcpDisabled })}</span>
-        </div>
-        {/* 有效统计（0.6.0，PR #17 特性 2）：分子是**工具级启用数**（扣掉工具级禁用），
-            分母是该 server 注册的工具总数。注意口径边界 —— server 级隐藏（AI 临时启用 /
-            中间层 hideAll）与 project-mcp 工作区过滤都不在这个数里，所以文案不说
-            「实际进入上下文」。批量禁用后这里立刻变化，这是该操作唯一的可见反馈。 */}
-        <div style={C.stat} title={t('ri.toolEnabledCaliber')}>
-          <span style={C.statValue}>
-            {state.mcpToolsEnabledTotal}
-            {state.mcpToolsEnabledTotal !== state.mcpToolsTotal && (
-              <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' }}>
-                {' '}/ {state.mcpToolsTotal}
-              </span>
-            )}
-          </span>
-          <span style={C.statLabel}>
-            {t('ri.statMcpToolsEffective', { enabled: state.mcpToolsEnabledTotal, total: state.mcpToolsTotal })}
-          </span>
-        </div>
-        <div style={C.stat} title={t('ri.toolEnabledCaliber')}>
-          <span style={C.statValue}>~{formatK(state.mcpTokensEnabledTotal)}k</span>
-          <span style={C.statLabel}>
-            {t('ri.statMcpTokensEffective', {
-              enabled: formatK(state.mcpTokensEnabledTotal),
-              total: formatK(state.mcpTokensTotal),
-            })}
-          </span>
-        </div>
-        {/* 工具预算（特性 3）：全部工具（含非 MCP），口径来源由 toolsAllSource 标注 */}
-        <div style={C.stat}>
-          <span style={{ ...C.statValue, color: overBudget ? 'var(--dsw-alias-state-error-primary)' : undefined }}>
-            {state.toolsAllEnabled}
-            {state.toolBudget !== null && (
-              <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-tertiary)' }}>
-                {' '}/ {state.toolBudget}
-              </span>
-            )}
-          </span>
-          <span style={C.statLabel}>{t('ri.statToolsAll', { n: state.toolsAllEnabled })}</span>
-        </div>
+      {toolErr && <div className="ri-alert ri-alert--severe" role="alert">{toolErr}</div>}
+      {toolNote && <p role="status" style={{ margin: 0, fontSize: 11.5, color: 'var(--dsw-alias-label-secondary)' }}>{toolNote}</p>}
+      <div className="ri-sectionHead">
+        <h3 className="ri-sectionTitle">
+          {t('ri.v2.serversTitle')}
+          <span className="ri-count">{state.mcp.length}</span>
+        </h3>
+        {state.mcp.length > 0 && (
+          <label className="ri-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" /></svg>
+            <input
+              type="search"
+              value={serverFilter}
+              onChange={(event) => setServerFilter(event.target.value)}
+              placeholder={t('ri.v2.searchPlaceholder')}
+              aria-label={t('ri.v2.searchPlaceholder')}
+            />
+          </label>
+        )}
       </div>
-      <BudgetCard state={state} t={t} loadMcp={loadMcp} />
-      {toolErr && <div style={C.error}>{toolErr}</div>}
-      {toolNote && <p style={C.toolNote}>{toolNote}</p>}
-      {state.mcp.length === 0 && <div style={C.empty}>{t('ri.empty')}</div>}
-      {state.mcp.map((row) => {
-        const st = statusOf(row)
-        const isBusy = busy[`mcp:${row.rowId}`]
-        // 有效状态：next-session 且有待生效意图时按意图显示/动作（按钮=翻转意图，可撤销）；
-        // immediate 或无 pending 时 = live disabled（原行为）。
-        const effDisabled = applyMode === 'next-session' && row.pending ? (row.desired ?? row.disabled) : row.disabled
-        const isOpen = Boolean(expanded[row.entryId])
-        const toolList = row.toolList ?? []
-        // 过滤同时匹配工具名与描述：「和某个 use case 有关的工具」比记全名更常见。
-        const filterText = toolFilter[row.entryId] ?? ''
-        const needle = filterText.trim().toLowerCase()
-        const filtered = needle.length > 0
-        const visibleTools = filtered
-          ? toolList.filter(
-              (tool) => tool.name.toLowerCase().includes(needle) || tool.description.toLowerCase().includes(needle),
-            )
-          : toolList
-        const isBulkBusy = Boolean(bulkBusy[row.serverName])
-        // 批量发参：一律给**显式全名数组**（后端 toolNames 缺省 = 全部，绝不能让字段缺失）。
-        // 「全部」= 本 server 的全量名单；「按当前过滤」= 筛出名单，筛出 0 项时天然是 []，
-        // 即后端的合法空操作（不写盘、changed=0）。
-        const allToolNames = toolList.map((tool) => tool.name)
-        const filteredToolNames = visibleTools.map((tool) => tool.name)
-        return (
-          <div key={row.entryId} style={C.card}>
-            <div style={C.cardTop}>
-              <h3 style={C.cardTitle}>
-                {row.serverName}
-                <Badge color={st.color} bg={st.bg} title={st.title}>
-                  {st.label}
-                </Badge>
-                {row.pending && (
-                  <Badge color="var(--dsw-alias-state-warn-primary)" bg="var(--dsw-alias-state-warn-tertiary)">
-                    {t('ri.pendingBadge')}
-                  </Badge>
-                )}
-                {row.aiOwned && (
-                  <Badge
-                    color="var(--dsw-alias-state-warn-primary)"
-                    bg="var(--dsw-alias-state-warn-tertiary)"
-                    title={t('ri.aiOwnedHint')}
-                  >
-                    {t('ri.aiOwnedBadge')}
-                  </Badge>
-                )}
-                {/* 模型面可见性三态（0.6.0 收口）：此前只看 row.modelVisible（= 启用且非
-                    AI 临时启用），在 middleLayerHides='all' 且本会话 gate 打开时会把
-                    「经中间层取用」误标成「模型可见」（filter.ts:82 已把工具全部剔除）。
-                    停用行照旧不挂徽标（保持原行为）。 */}
-                {!row.disabled &&
-                  (row.modelVisibleScope === 'direct' ? (
-                    <Badge color="var(--dsw-alias-state-info-primary, #4a90d9)" bg="var(--dsw-alias-state-info-tertiary, rgba(74,144,217,0.15))">
-                      {t('ri.modelVisible')}
-                    </Badge>
-                  ) : row.modelVisibleScope === 'via-middle-layer' ? (
-                    <Badge
-                      color="var(--dsw-alias-state-info-primary, #4a90d9)"
-                      bg="var(--dsw-alias-state-info-tertiary, rgba(74,144,217,0.15))"
-                      title={t('ri.modelViaMiddleLayerHint')}
-                    >
-                      {t('ri.modelViaMiddleLayer')}
-                    </Badge>
-                  ) : (
-                    <Badge color="var(--dsw-alias-label-tertiary)" bg="var(--dsw-alias-fill-l2, var(--dsw-alias-bg-layer-2))">
-                      {t('ri.modelHidden')}
-                    </Badge>
-                  ))}
-              </h3>
-              <button
-                type="button"
-                style={{ ...C.toggle(effDisabled), ...(isBusy ? C.toggleDisabled : {}) }}
-                disabled={isBusy}
-                onClick={() => onToggle(row)}
-              >
-                {isBusy ? t('ri.pending') : effDisabled ? t('ri.enable') : t('ri.disable')}
-              </button>
-            </div>
-            <div style={C.cardMeta}>
-              {t('ri.toolsCount', { n: row.tools })} · {t('ri.tokensCount', { n: formatK(row.tokens) })}
-              {row.transport ? ` · ${t('ri.transport')}: ${row.transport}` : ''}
-              {row.workspace ? ` · ${t('ri.projectBadge')}: ${row.workspace}` : ''}
-            </div>
-            <p style={C.hint}>
-              {row.pending
-                ? t('ri.applyDeferredHint')
-                : row.disabled
-                  ? t('ri.toggleOnHint')
-                  : t('ri.toggleOffHint')
-              }
-            </p>
-            {toolList.length > 0 && (
-              <>
+      {state.mcp.length === 0 ? (
+        <div className="ri-emptyState">{t('ri.empty')}</div>
+      ) : visibleRows.length === 0 ? (
+        <div className="ri-emptyState">{t('ri.v2.noMatch')}</div>
+      ) : (
+        <div className="ri-serverGrid">
+          {visibleRows.map((row) => {
+            const rv = runtimeView(row, t)
+            const isOpen = Boolean(expanded[row.entryId])
+            const toolList = row.toolList ?? []
+            const filterText = toolFilter[row.entryId] ?? ''
+            const filterNeedle = filterText.trim().toLowerCase()
+            const filtered = filterNeedle.length > 0
+            const visibleTools = filtered
+              ? toolList.filter((tool) => tool.name.toLowerCase().includes(filterNeedle) || tool.description.toLowerCase().includes(filterNeedle))
+              : toolList
+            const isBulkBusy = Boolean(bulkBusy[row.serverName])
+            const allToolNames = toolList.map((tool) => tool.name)
+            const filteredToolNames = visibleTools.map((tool) => tool.name)
+            const liveCount = row.runtimeState === undefined
+              ? row.tools
+              : row.runtimeState === 'connected' ? (row.runtimeToolCount ?? 0) : null
+            const monogram = row.serverName.split(/[-_]/)[0].slice(0, 2).toUpperCase()
+            return (
+              <article key={row.entryId} className="ri-server" data-open={isOpen ? 'true' : 'false'}>
                 <button
                   type="button"
-                  style={C.toolToggleBtn}
-                  title={t('ri.toolEnabledCaliber')}
+                  className="ri-serverTop"
+                  aria-expanded={isOpen}
+                  aria-controls={'ri-server-' + row.entryId}
                   onClick={() => setExpanded((prev) => ({ ...prev, [row.entryId]: !prev[row.entryId] }))}
                 >
-                  {isOpen
-                    ? `▾ ${t('ri.toolListHide')} (${row.toolsEnabled}/${toolList.length})`
-                    : `▸ ${t('ri.toolListShow')} (${row.toolsEnabled}/${toolList.length})`}
-                </button>                {isOpen && (
-                  <>
-                    {/* 0.6.0 特性 1：过滤 + 批量启停。「全部」作用于全量名单，「筛出的 N 个」
-                        作用于当前过滤结果；有过滤词但 0 命中时后两个按钮禁用 —— 否则用户
-                        会以为点下去做了点什么（实际只会是一次空操作）。 */}
-                    <div style={C.toolBar}>
-                      <input
-                        style={C.toolFilterInput}
-                        placeholder={t('ri.toolFilter')}
-                        value={filterText}
-                        onChange={(event) => setToolFilter((prev) => ({ ...prev, [row.entryId]: event.target.value }))}
-                      />
-                      <button
-                        type="button"
-                        style={C.bulkBtn(isBulkBusy)}
-                        disabled={isBulkBusy}
-                        onClick={() => void toolBulk(row.serverName, true, allToolNames)}
-                      >
-                        {t('ri.toolBulkDisableAll')}
-                      </button>
-                      <button
-                        type="button"
-                        style={C.bulkBtn(isBulkBusy)}
-                        disabled={isBulkBusy}
-                        onClick={() => void toolBulk(row.serverName, false, allToolNames)}
-                      >
-                        {t('ri.toolBulkEnableAll')}
-                      </button>
-                      {filtered && (
-                        <>
-                          <button
-                            type="button"
-                            style={C.bulkBtn(isBulkBusy || filteredToolNames.length === 0)}
-                            disabled={isBulkBusy || filteredToolNames.length === 0}
-                            onClick={() => void toolBulk(row.serverName, true, filteredToolNames)}
-                          >
-                            {t('ri.toolBulkDisableFiltered', { n: filteredToolNames.length })}
+                  <span className={'ri-avatar' + (row.transport === 'streamable-http' ? ' ri-avatar--http' : '')} aria-hidden="true">{monogram}</span>
+                  <span className="ri-serverMain">
+                    <span className="ri-serverTitleRow">
+                      <span className="ri-serverName">{row.serverName}</span>
+                      <span className={'ri-pill ri-pill--' + rv.tone} title={rv.title}><i />{rv.label}</span>
+                      {viaMiddle && row.runtimeState === 'connected' && <span className="ri-pill ri-pill--blue">{t('ri.v2.viaMiddle')}</span>}
+                      {row.workspace && <span className="ri-pill"><i />{t('ri.projectBadge')}</span>}
+                    </span>
+                    <span className="ri-serverMeta">
+                      {liveCount !== null && <><b>{t('ri.v2.toolsCount', { n: liveCount })}</b><span className="ri-sep">·</span></>}
+                      {row.transport && <><span>{row.transport}</span>{row.workspace && <><span className="ri-sep">·</span><span>{row.workspace}</span></>}</>}
+                    </span>
+                  </span>
+                  <span className="ri-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg></span>
+                </button>
+                {isOpen && (
+                  <div className="ri-serverBody" id={'ri-server-' + row.entryId}>
+                    {row.runtimeError && <div className="ri-alert ri-alert--severe" role="status">{row.runtimeError}</div>}
+                    {toolList.length > 0 ? (
+                      <>
+                        <div style={C.toolBar} className="ri-toolBar">
+                          <input
+                            className="ri-filterInput"
+                            placeholder={t('ri.toolFilter')}
+                            value={filterText}
+                            onChange={(event) => setToolFilter((prev) => ({ ...prev, [row.entryId]: event.target.value }))}
+                          />
+                          <button type="button" className="ri-miniBtn" disabled={isBulkBusy} onClick={() => void toolBulk(row.serverName, true, allToolNames)}>
+                            {t('ri.toolBulkDisableAll')}
                           </button>
-                          <button
-                            type="button"
-                            style={C.bulkBtn(isBulkBusy || filteredToolNames.length === 0)}
-                            disabled={isBulkBusy || filteredToolNames.length === 0}
-                            onClick={() => void toolBulk(row.serverName, false, filteredToolNames)}
-                          >
-                            {t('ri.toolBulkEnableFiltered', { n: filteredToolNames.length })}
+                          <button type="button" className="ri-miniBtn" disabled={isBulkBusy} onClick={() => void toolBulk(row.serverName, false, allToolNames)}>
+                            {t('ri.toolBulkEnableAll')}
                           </button>
-                        </>
-                      )}
-                      <span style={{ fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' }}>
-                        {t('ri.toolEnabledOf', { enabled: row.toolsEnabled, total: toolList.length })}
+                          {filtered && (
+                            <>
+                              <button type="button" className="ri-miniBtn" disabled={isBulkBusy || filteredToolNames.length === 0} onClick={() => void toolBulk(row.serverName, true, filteredToolNames)}>
+                                {t('ri.toolBulkDisableFiltered', { n: filteredToolNames.length })}
+                              </button>
+                              <button type="button" className="ri-miniBtn" disabled={isBulkBusy || filteredToolNames.length === 0} onClick={() => void toolBulk(row.serverName, false, filteredToolNames)}>
+                                {t('ri.toolBulkEnableFiltered', { n: filteredToolNames.length })}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <div style={C.toolList} className="ri-toolList">
+                          {visibleTools.length === 0 && (
+                            <div style={{ padding: '10px 0', fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' }}>{t('ri.toolNoMatch')}</div>
+                          )}
+                          {visibleTools.map((tool) => {
+                            const tBusy = toolBusy[row.entryId + ':' + tool.name]
+                            return (
+                              <div key={tool.name} className="ri-toolRow" style={C.toolRow}>
+                                <button
+                                  type="button"
+                                  className="ri-toolBtn"
+                                  data-disabled={tool.disabled ? 'true' : 'false'}
+                                  disabled={tBusy}
+                                  onClick={() => void toolToggle(row, tool)}
+                                >
+                                  {tBusy ? t('ri.pending') : tool.disabled ? t('ri.enable') : t('ri.disable')}
+                                </button>
+                                <span className="ri-toolName" style={C.toolName}>{tool.name.replace(/^mcp__[^_]+__/, '')}</span>
+                                <span className="ri-toolDesc" style={C.toolDesc}>{tool.description || '—'}</span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ fontSize: 11.5, color: 'var(--dsw-alias-label-tertiary)' }}>
+                        {rv.label === t('ri.v2.connectedNoTools') ? t('ri.v2.noToolsExposed') : ''}
+                      </div>
+                    )}
+                    <div className="ri-toolFoot">
+                      <span className="ri-toolCountNote">
+                        {toolList.length > 0 && (row.runtimeState === undefined || row.runtimeState === 'connected')
+                          ? t('ri.v2.toolsAvailable', { enabled: row.toolsEnabled, total: toolList.length })
+                          : ''}
                       </span>
+                      <button type="button" className="ri-textBtn" onClick={() => setCfgRow(row)}>
+                        {t('ri.moreConfig')} <span aria-hidden="true">→</span>
+                      </button>
                     </div>
-                    <div style={C.toolList}>
-                      {visibleTools.length === 0 && (
-                        <div style={{ fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' }}>{t('ri.toolNoMatch')}</div>
-                      )}
-                      {visibleTools.map((tool) => {
-                        const tBusy = toolBusy[`${row.entryId}:${tool.name}`]
-                        return (
-                          <div key={tool.name} style={C.toolRow}>
-                            <button
-                              type="button"
-                              style={{ ...C.toolSwitch(tool.disabled), ...(tBusy ? C.toggleDisabled : {}) }}
-                              disabled={tBusy}
-                              onClick={() => void toolToggle(row, tool)}
-                            >
-                              {tBusy ? t('ri.pending') : tool.disabled ? t('ri.enable') : t('ri.disable')}
-                            </button>
-                            <span style={C.toolName}>{tool.name.replace(/^mcp__[^_]+__/, '')}</span>
-                            <span style={C.toolDesc}>{tool.description || '—'}</span>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </>
+                  </div>
                 )}
-              </>
-            )}
-            {/* 0.6.0：更多配置（cwd/command/args/env/url/headers…）。对 codegraph 这类
-                按 cwd 认项目的 MCP 是必需入口 —— 缺 cwd 时表现为"行在跑却零工具"。 */}
-            <button type="button" style={C.toolToggleBtn} onClick={() => setCfgRow(row)}>
-              {t('ri.moreConfig')}
-            </button>
-          </div>
-        )
-      })}
+              </article>
+            )
+          })}
+        </div>
+      )}
       {cfgRow && (
         <RowConfigModal
           t={t}
@@ -1831,7 +1826,6 @@ function McpPanel(props: {
     </>
   )
 }
-
 /**
  * 0.6.0「更多配置」抽屉：编辑某个 MCP 行的挂载配置。
  *

@@ -236,10 +236,55 @@ function phase2Clear(): void {
   for (const dispose of owned) { try { void dispose() } catch { /* ignore */ } }
 }
 
+/**
+ * 读当前所有 MCP server 的真实运行态。mcpManager 的 statuses 是官方连接真值；
+ * 原生 loader 行（若仍启用）不在 manager 中，则以当前工具表实际注册的工具数为准，
+ * 不再让旧 catalog 快照或 fiber 状态伪装成可用。纯读，不触发连接或注册。
+ */
+export function readMcpRuntimeStatus(ctx: Context): Record<string, LiveMcpRuntime> {
+  const out: Record<string, LiveMcpRuntime> = {}
+  const actual = new Map<string, number>()
+  try {
+    for (const tool of ctx.tools.getAll()) {
+      const owner = serverOfMcp(String(tool.name ?? ''))
+      if (owner !== null) actual.set(owner, (actual.get(owner) ?? 0) + 1)
+    }
+  } catch { /* 工具表暂不可读：仍返回 manager 状态 */ }
+  try {
+    const mgr = (phase2MountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; status?: Record<string, unknown> }> } } | null)?.mcpManager
+    for (const view of mgr?.list?.() ?? []) {
+      const name = typeof view?.name === 'string' ? view.name : ''
+      if (!name) continue
+      const status = view.status ?? {}
+      const registered = actual.get(name) ?? 0
+      const state = typeof status.state === 'string' ? status.state : 'unknown'
+      const reported = typeof status.toolCount === 'number' ? status.toolCount : undefined
+      const toolCount = registered > 0 ? registered : reported
+      out[name] = {
+        // manager 报告 failed 但工具实际已由原生行注册时，以可用事实为准。
+        state: registered > 0 ? 'connected' : state,
+        ...(toolCount === undefined ? {} : { toolCount }),
+        ...(typeof status.lastError === 'string' && status.lastError.length > 0 ? { lastError: status.lastError.slice(0, 240) } : {}),
+      }
+    }
+  } catch { /* manager 未就绪 */ }
+  for (const [name, count] of actual) {
+    if (out[name] === undefined) out[name] = { state: 'connected', toolCount: count }
+  }
+  return out
+}
+
 /** part=all（缺省）时的完整响应 */
 export type RuntimeState = McpView & SkillsView
 
 /* ── catalog 采集（P1） ───────────────────────────────────────────────── */
+
+/** 官方 mcpManager 报告的单 server 运行时快照（面向前端只读，不含配置/凭据）。 */
+export interface LiveMcpRuntime {
+  state: string
+  toolCount?: number
+  lastError?: string
+}
 
 /** 私有 catalog 内存态 + 持久化。 */
 export interface CatalogRuntime {
@@ -248,6 +293,8 @@ export interface CatalogRuntime {
   persisting: boolean
   /** 磁盘加载是否已完成（完成前跳过采集，防止空快照覆盖磁盘 last-good）。 */
   loaded: boolean
+  /** 实时 MCP 托管状态：由官方 mcpManager.list() 读取，原生行以实际工具注册为准。 */
+  runtimeStatus: () => Record<string, LiveMcpRuntime>
   /** AI 中间层总开关当前值（面板可动态切换）。 */
   autoManage: boolean
   /** 按模型覆盖表当前值（键为 provider 或 provider/model；P3b）。 */
@@ -549,6 +596,7 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
       return undefined
     }
   }
+  runtime.runtimeStatus = () => readMcpRuntimeStatus(ctx)
   return {
     keepAliveMs: config.keepAliveMs ?? 30_000,
     // P3 定稿：searchLimitDefault=8/searchLimitMax=10（与 Config schema .default() 一致）。
@@ -767,6 +815,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     autoManageByRoute: {},
     middleLayerHides: 'all',
     autoManageMounted: false,
+    runtimeStatus: () => ({}),
     applyAutoManage: () => {},
     // 初始值由下方 installRouteServices / decisionFor 赋值（服务 holder 建立后）
     decisionFor: () => ({ on: false, source: 'master', route: undefined }),
@@ -831,10 +880,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(
     () => {
       const offTools = rootContext(ctx).on('tools/change', caches.invalidateMcp)
+      // mcpManager 连接状态变化不一定伴随 tools/change（失败/重连），让面板状态缓存同步失效。
+      const offMcpStatus = (rootContext(ctx) as unknown as { on(event: string, cb: () => void): () => void }).on('mcp-manager/status', caches.invalidateMcp)
       const offLoader = rootContext(ctx).on('loader/partial-dispose', caches.invalidateMcp)
       const offSkills = rootContext(ctx).on('skills/change', caches.invalidateSkills)
       return () => {
         offTools()
+        offMcpStatus()
         offLoader()
         offSkills()
       }

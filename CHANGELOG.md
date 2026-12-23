@@ -2,6 +2,14 @@
 
 > 本文件由 README.md「📋 变更日志」章节迁出（2026-10-19 README 重构），历史条目原样保留。
 
+## 0.8.2（未发布）— 面板 UI 现代化 + 实时运行态
+
+- 🎨 **界面重塑**：对齐 DSH 宿主视觉，采用单一钴蓝强调色、留白与 14–16px 圆角、轻边框/阴影、等宽技术标识；顶部四张实时指标卡（运行状态 / 可用工具 / 模型暴露方式 / 模型直连声明数），AI 中间层整合为带真实 switch 的简洁主卡。
+- 🗂 **服务器列表现代化**：每个 server 一行紧凑卡片（首字母图标、真实运行态胶囊、工具数、stdio / streamable-http 协议、经中间层标记）；点击展开工具列表和管理入口，新增实时筛选。旧的长篇过时开关/缓存警告与常驻路由大表默认不再展示，路由覆盖/预算/生效时机收进「高级设置」折叠区。
+- 📡 **实时状态口径**：`McpView → mcp[]` 新增长期运行态字段 `runtimeState`、`runtimeToolCount`、`runtimeError`，来自官方 `mcpManager.list()`；原生行以实际工具注册为准，不再用旧 `disabled/running` 配置载体假象。监听 `mcp-manager/status` 失效面板缓存。老字段保留作 API 兼容。
+- 🧭 **文案对齐语义甲**：中间层说明改为「工具不进模型工具表、常驻、search 检索 + call 直派」；不再宣称停用会立即释放上下文、临时启用/空闲回收等已不存在的旧行为。全部新增文案走 zh/en locale。
+- ✅ 仅使用宿主主题 CSS 变量；亮/暗主题、窄屏响应式、减少动画偏好均有对应规则。
+
 ## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
 
 - 🕳 **修复隐藏只作用在临时空 scope**：`tools.restrict()` 按**调用它的上下文**所属作用域生效，旧 `applyAgentHide` 在插件 ctx 下 `createScope` 再 restrict 只限制那个没人使用的 scope。现改为直接 `agent.ctx.tools.restrict({ deny })` 并返回官方精确 disposer，不再新建 scope fiber；deny 名单从插件根的无作用域基线计算，避免从已被自己隐藏的视图反推导致自触发。

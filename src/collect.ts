@@ -436,10 +436,12 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
   // P1 会话边界：读一次 state.json 的 desired 意图（延迟生效模式下与 live disabled 不同，
   // 驱动 UI「待生效」徽标）。readState 有内存缓存，成本忽略。
   const state = await readState().catch(() => undefined)
+  const runtimeByName = deps.catalogRuntime.runtimeStatus?.() ?? {}
   try {
     for (const entry of ctx.loader.entries()) {
       if (!isMcpEntry(entry)) continue
       const serverName = serverNameOf(entry)
+      const runtime = runtimeByName[serverName]
       // 项目级 MCP：面板始终展示（可开关、标注工作区）；模型可见性由
       // project-mcp 的 system-prompt/assemble 过滤按会话工作空间严格把控。
       const projectWorkspace = projectServerOwner(serverName)
@@ -485,6 +487,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         rowId: entry.options.id,
         serverName,
         transport: transportRaw ? String(transportRaw) : null,
+        ...(runtime === undefined ? {} : { runtimeState: runtime.state, ...(runtime.toolCount === undefined ? {} : { runtimeToolCount: runtime.toolCount }), ...(runtime.lastError === undefined ? {} : { runtimeError: runtime.lastError }) }),
         disabled,
         running,
         tools: displayTools,
@@ -533,6 +536,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         for (const pr of presetRows) {
           if (liveServers.has(pr.serverName)) continue
           const projectWorkspace = projectServerOwner(pr.serverName)
+          const runtime = runtimeByName[pr.serverName]
           const agg = byServer.get(pr.serverName)
           const liveTools = agg?.tools ?? 0
           // 0.1.7：state.mcp 的第一级键 = 预设声明行的 Loader 行 id（不再是预设文件路径）。
@@ -567,6 +571,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
             rowId: pr.rowId,
             serverName: pr.serverName,
             transport: pr.transport,
+            ...(runtime === undefined ? {} : { runtimeState: runtime.state, ...(runtime.toolCount === undefined ? {} : { runtimeToolCount: runtime.toolCount }), ...(runtime.lastError === undefined ? {} : { runtimeError: runtime.lastError }) }),
             disabled: pr.disabled,
             running: pr.running,
             tools: displayTools,
