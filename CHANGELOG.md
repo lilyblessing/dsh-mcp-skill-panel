@@ -4,6 +4,8 @@
 
 ## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
 
+- 🐛 **修复 `installAgentRestrictHide` 与 0.3.0 `tools.restrict()` 的自触发死循环（内存泄漏 / 界面卡死）**：`ScopedLayers.effect()` 在施加与撤销 restrict 时都会同步 emit `tools/change`，原监听器无条件重建 scope + restrict，导致每轮新建 scope fiber 永不回收（实测 3 分钟 11 万+ 个），且每次 `internal/plugin`/`internal/status` 触发 experimental-inspector 全量快照保留对象 → 内存线性飙升（5.8G）、CPU 打满、Web UI 无响应。改为幂等对账（先用临时 key 读应 deny 名单，与上次相同即跳过重建）+ 重入排队（自身事件只入队，本轮结束统一补算）。
+
 - 🚀 **连接层改官方 `mcpManager`**：启动时 `mountAllViaManager` 把所有 MCP server（含默认停用的 loader 行，跳过 `projmcp-*` 项目行）一次性挂到官方 `ctx.mcpManager` 常驻；`ensureEnabled`/`ensureEnabledGateway` 改 no-op，删除空闲回收器与面板/下次会话的 `entry.update({disabled})` 启停（避免与 mcpManager 双挂）。
 - 🕳 **隐藏层改官方 `restrict`**：`installAgentRestrictHide` 对每个 agent `restrict({deny: 全部 mcp__})`；旧 `installMcpVisibilityFilter`（装配过滤/T1/B′/A/T2′）停用——真机验证 restrict 单独即可让模型看不到也调不到 `mcp__*`。
 - 📸 **catalog 快照覆盖常驻 server**：`snapshotEnabled` 不再跳过 disabled 行，配合 `tools/change` 防抖重采，被挂载 server 的 tools 进 catalog，`dsh_mcp_search` 可检索命中（渐进披露闭环）。

@@ -57,20 +57,78 @@ export function applyAgentHide(
 /**
  * 装进插件：监听 agent/created · agent/disposed · tools/change，为每个 agent 建 scope + restrict，
  * server/gate 变化时重建。返回整体释放器。
+ *
+ * 注意（DSH 0.3.0）：`tools.restrict()` 走 `ScopedLayers.effect()`，**施加与撤销都会同步 emit
+ * `tools/change`**（dsh-scope `effect()` 的 onChange）。若在 `tools/change` 监听里无条件重建
+ * scope + restrict，就会自触发成无限循环：每轮 `createScope` 新建一个 scope fiber，fiber 永远
+ * 堆积，且每次 `internal/plugin` / `internal/status` 都触发 experimental-inspector 全量快照
+ * → 内存线性飙升、CPU 打满、界面卡死（实测 3 分钟 11 万+ scope fiber / 3GB+ 堆）。
+ *
+ * 因此这里用两道闸：
+ *  1. **幂等**：先用临时 scope key 读「当前应 deny 的名单」，与上次已施加的名单逐项相同就跳过，
+ *     不重建 scope、不调用 restrict（自己 restrict 产生的 change 回来时命中这条直接返回）；
+ *  2. **排队重入**：施加/撤销期间同步到达的 `tools/change` 只记入队列，等当前这轮结束后再统一
+ *     补算一次，避免递归与事件风暴。
  */
 export function installAgentRestrictHide(ctx: Context, opts: AgentHideOptions): () => void {
-  const entries = new Map<Agent, { dispose: () => void }>()
-  const reapply = (agent: Agent): void => {
-    entries.get(agent)?.dispose()
+  const entries = new Map<Agent, { dispose: () => void; deny: string[] }>()
+  const agents = new Set<Agent>()
+  let draining = false
+  /** null = 全量对账（tools/change）；Agent = 只处理该 agent。 */
+  const queue: Array<Agent | null> = []
+
+  const sameDeny = (a: readonly string[], b: readonly string[]): boolean =>
+    a.length === b.length && a.every((name, i) => name === b[i])
+
+  const ensure = (agent: Agent): void => {
+    // 临时 key 只用于读取该 agent 视角下的全量工具（不创建 fiber、不触碰已施加的 restrict）。
+    let nextDeny: string[]
+    try { nextDeny = computeAgentDeny(ctx, {}, opts, agent) } catch { return /* 读失败保持现状，等下一轮 */ }
+    const prev = entries.get(agent)
+    if (prev !== undefined && sameDeny(prev.deny, nextDeny)) return
+    prev?.dispose()
+    entries.delete(agent)
     try { entries.set(agent, applyAgentHide(ctx, agent, opts)) } catch { /* 下一轮变化会重建 */ }
   }
+
+  const drain = (): void => {
+    if (draining) return
+    draining = true
+    try {
+      while (queue.length > 0) {
+        const batch = queue.splice(0)
+        for (const item of batch) {
+          if (item === null) {
+            for (const a of [...agents]) ensure(a)
+          } else if (agents.has(item)) {
+            ensure(item)
+          }
+        }
+      }
+    } finally {
+      draining = false
+    }
+  }
+  const enqueue = (agent: Agent | null): void => { queue.push(agent); drain() }
+
   const ev = ctx as unknown as Evented
-  const offCreated = ev.on('agent/created', (p) => reapply((p as { agent: Agent }).agent))
-  const offDisposed = ev.on('agent/disposed', (p) => { const a = (p as { agent: Agent }).agent; entries.get(a)?.dispose(); entries.delete(a) })
-  const offTools = ev.on('tools/change', () => { for (const a of [...entries.keys()]) reapply(a) })
+  const offCreated = ev.on('agent/created', (p) => {
+    const a = (p as { agent: Agent }).agent
+    agents.add(a)
+    enqueue(a)
+  })
+  const offDisposed = ev.on('agent/disposed', (p) => {
+    const a = (p as { agent: Agent }).agent
+    agents.delete(a)
+    entries.get(a)?.dispose()
+    entries.delete(a)
+  })
+  const offTools = ev.on('tools/change', () => enqueue(null))
   return () => {
     offCreated(); offDisposed(); offTools()
     for (const e of entries.values()) e.dispose()
     entries.clear()
+    agents.clear()
+    queue.length = 0
   }
 }
