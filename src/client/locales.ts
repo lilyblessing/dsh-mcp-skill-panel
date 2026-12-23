@@ -235,7 +235,7 @@ export const en: Record<string, string> = {
   'ri.v2.toolsAvailable': '{enabled} / {total} available',
   'ri.v2.noToolsExposed': 'Connected, but this server currently exposes no tools.',
   'ri.v2.advancedTitle': 'Advanced settings',
-  'ri.v2.advancedSub': 'Routing overrides · tool budget · apply timing',
+  'ri.v2.advancedSub': 'Per-model routing · tool budget',
   'ri.v2.searchGlyph': 'Search',
   'ri.toolNoMatch': 'No tool matches the filter.',
 }
@@ -470,7 +470,7 @@ export const zh: Record<string, string> = {
   'ri.v2.toolsAvailable': '{enabled} / {total} 可用',
   'ri.v2.noToolsExposed': '服务已连接，但当前没有提供工具。',
   'ri.v2.advancedTitle': '高级设置',
-  'ri.v2.advancedSub': '按模型路由 · 工具预算 · 生效时机',
+  'ri.v2.advancedSub': '按模型路由 · 工具预算',
   'ri.v2.searchGlyph': '搜索',
   'ri.toolNoMatch': '没有匹配的工具。',
 }

@@ -29,7 +29,7 @@ export const PANEL_CSS = `
 .ri-btn { appearance: none; height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--ri-line); background: var(--ri-surface); color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 550; line-height: 1; cursor: pointer; white-space: nowrap; transition: background .16s ease, border-color .16s ease, color .16s ease, transform .16s ease; }
 .ri-btn:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--ri-surface)); color: var(--dsw-alias-label-primary); border-color: var(--ri-line-strong); }
 .ri-btn:active { transform: translateY(1px); }
-.ri-btn--primary { background: var(--dsw-alias-button-primary-fill, var(--ri-blue)); border-color: transparent; color: var(--dsw-alias-label-on-color, #fff); box-shadow: 0 1px 2px color-mix(in srgb, var(--ri-blue) 22%, transparent); }
+.ri-btn--primary { background: var(--dsw-alias-button-primary-fill, var(--ri-blue)); border-color: transparent; color: var(--dsw-alias-label-primary-foreground, #fff); box-shadow: 0 1px 2px color-mix(in srgb, var(--ri-blue) 22%, transparent); }
 .ri-btn--primary:hover { background: var(--dsw-alias-button-primary-hover, var(--ri-blue)); color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-label-on-color, #fff)); border-color: transparent; }
 .ri-btnGlyph { font-size: 15px; font-weight: 400; line-height: 1; margin-top: -1px; }
 .ri-tabs { display: inline-flex; align-self: flex-start; align-items: center; gap: 3px; padding: 4px; border-radius: 12px; background: var(--ri-subtle); }

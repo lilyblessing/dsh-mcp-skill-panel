@@ -875,15 +875,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       {mv && (
         <>
           <RuntimeOverview state={mv} t={t} />
-          <AutoManageCard
-            on={mv.autoManage}
-            hides={mv.middleLayerHides}
-            mounted={mv.autoManageMounted}
-            busy={Boolean(busy.autoManage)}
-            t={t}
-            onToggle={toggleAutoManage}
-            loadMcp={loadMcp}
-          />
           <McpPanel state={mv} t={t} busy={busy} onToggle={toggleMcp} statusOf={mcpStatus} applyMode={applyMode} loadMcp={loadMcp} session={currentSession} />
           <details className="ri-advanced">
             <summary>
@@ -897,18 +888,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
             <div className="ri-advBody">
               <BudgetCard state={mv} t={t} loadMcp={loadMcp} />
               <RouteOverridesCard state={mv} t={t} loadMcp={loadMcp} session={currentSession} />
-              <ApplyTimingCard
-                applyMode={applyMode}
-                hasPending={hasPending}
-                busy={Boolean(busy.applyMode)}
-                t={t}
-                onModeChange={setApplyMode}
-                loadMcp={loadMcp}
-                ensureToken={ensureToken}
-                setError={setError}
-                showWarn={showWarn}
-                setBusy={setBusy}
-              />
             </div>
           </details>
         </>
