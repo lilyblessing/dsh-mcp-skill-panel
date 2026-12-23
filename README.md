@@ -53,7 +53,7 @@ dsh_mcp_call(server, tool, arguments) ──▶ 插件服务端直派 ──▶ 
 - **官方托管与实时状态**：连接状态来自 `mcpManager.list()`；面板显示真实 `connected / connecting / reconnecting / failed`、实际工具数，而不是配置行的 `disabled:true` 假象。
 - **现代化面板**：顶部四张实时指标卡；MCP 服务用紧凑卡片展示，点击展开工具列表、搜索过滤、逐工具/批量禁用；“更多配置…”保留 command / args / env / cwd / url / headers 等编辑。支持宿主明暗主题。
 - **技能同屏管理**：同一设置页的「技能」标签可查看与管理 Skill 目录及模型可调用状态，也可直接创建技能。
-- **快速接入与迁移**：粘贴 Claude Code / Codex 的 `mcpServers` JSON 预览并导入；保留项目级 `.dsh/mcps`、工具级禁用等能力。
+- **新增入口统一到官方连接器**：面板不再提供添加/导入 MCP 的按钮或弹窗，也不接受旧添加 API；新 MCP 一律从 DSH 官方连接器添加，面板专注已配置服务的托管展示、检索、直派与工具级禁用。
 
 ## 兼容性与发布状态
 

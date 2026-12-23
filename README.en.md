@@ -48,7 +48,7 @@ User asks a question
 - **Live official status** — rows expose `connected / connecting / reconnecting / failed` and the real tool count from `mcpManager.list()`, not the old configuration-carrier flags.
 - **Clean modern UI** — four live metric cards, compact expandable server cards with filter, per-tool and bulk disabling, and a “More configuration…” editor for command / args / env / cwd / url / headers. Follows host light/dark themes.
 - **Skills in the same page** — list/manage skills and their model-invocation state, or create a new skill.
-- **Import helpers** — paste Claude Code / Codex `mcpServers` JSON for preview/import; project-level `.dsh/mcps` and tool-level disabling are preserved.
+- **Official connector owns MCP creation** — the panel no longer renders an add/import MCP button or modal, and the legacy add API rejects writes. Add new MCP servers from the official DSH connector; this panel hosts, displays, discovers and dispatches already configured servers and keeps tool-level disabling.
 
 ## Compatibility & release status
 

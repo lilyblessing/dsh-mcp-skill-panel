@@ -5,7 +5,6 @@
  */
 import React, { useCallback, useEffect, useState } from 'react'
 import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
-import { AddMcpModal } from './add-mcp'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
 import { PANEL_CSS } from './theme'
@@ -548,7 +547,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
   // 生效时机：immediate（默认）/ next-session
   const [applyMode, setApplyMode] = useState<'immediate' | 'next-session'>('immediate')
   // 添加 MCP 弹窗可见性
-  const [showAdd, setShowAdd] = useState(false)
   // 创建技能弹窗可见性
   const [showAddSkill, setShowAddSkill] = useState(false)
 
@@ -821,11 +819,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
           )}
         </div>
         <div className="ri-actions">
-          {tab === 'mcp' ? (
-            <button type="button" className="ri-btn ri-btn--primary" onClick={() => setShowAdd(true)}>
-              <span className="ri-btnGlyph" aria-hidden="true">＋</span>{t('ri.addMcp')}
-            </button>
-          ) : (
+          {tab === 'skill' && (
             <button type="button" className="ri-btn ri-btn--primary" onClick={() => setShowAddSkill(true)}>
               <span className="ri-btnGlyph" aria-hidden="true">＋</span>{t('ri.addSkill')}
             </button>
@@ -852,6 +846,13 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
           {t('ri.skillTab')}
         </button>
       </div>
+
+      {tab === 'mcp' && (
+        <div className="ri-guidance" role="note">
+          <span className="ri-guidanceIcon" aria-hidden="true">i</span>
+          <span>{t('ri.v2.officialAddHint')}</span>
+        </div>
+      )}
 
       {error && <div className="ri-alert ri-alert--severe" role="alert">{error}</div>}
 
@@ -894,15 +895,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       )}
 
       {sv && <div className="ri-legacy"><SkillPanel state={sv} t={t} busy={busy} onToggle={toggleSkill} /></div>}
-
-      {showAdd && (
-        <AddMcpModal
-          t={t}
-          workspace={mcp?.activeWorkspace ?? mcp?.cwd ?? null}
-          onClose={() => setShowAdd(false)}
-          onAdded={loadMcp}
-        />
-      )}
 
       {showAddSkill && (
         <AddSkillModal

@@ -237,6 +237,7 @@ export const en: Record<string, string> = {
   'ri.v2.advancedTitle': 'Advanced settings',
   'ri.v2.advancedSub': 'Per-model routing · tool budget',
   'ri.v2.searchGlyph': 'Search',
+  'ri.v2.officialAddHint': 'To add an MCP server, use the official DeepSeek Harness connector. This panel only manages resident hosting, discovery and dispatch for configured servers.',
   'ri.toolNoMatch': 'No tool matches the filter.',
 }
 
@@ -472,5 +473,6 @@ export const zh: Record<string, string> = {
   'ri.v2.advancedTitle': '高级设置',
   'ri.v2.advancedSub': '按模型路由 · 工具预算',
   'ri.v2.searchGlyph': '搜索',
+  'ri.v2.officialAddHint': '新增 MCP 请从官方 DeepSeek Harness 连接器添加；本面板负责已配置服务器的常驻托管、渐进检索与服务端直派。',
   'ri.toolNoMatch': '没有匹配的工具。',
 }

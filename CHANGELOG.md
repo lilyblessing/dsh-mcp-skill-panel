@@ -12,6 +12,9 @@
 - ✅ 仅使用宿主主题 CSS 变量；亮/暗主题、窄屏响应式、减少动画偏好均有对应规则。
 - 📝 **README 重写 + 新 UI 截图**：入口文档对齐 0.8.2 语义甲；新增真实亮色面板截图（仅裁切对话框、无用户聊天内容），说明 top-K 渐进披露、声明面稳定与 token 开销边界；README.en 同步。
 - ⚙️ **新装默认值对齐产品形态**：Config.autoManage 默认改 true，catalogRuntime 初始 true，启动忽略旧 state 的 master/hides 保存值，固定 applyAutoManage(true, byRoute, 'all')；旧 API 写字段仅兼容，不参与启动。package.json description 同步新定位。
+- 🚫 **关闭面板内 MCP 添加入口**：移除「添加 MCP」按钮、`showAdd` 状态与 `AddMcpModal`；MCP 模式顶部改为官方连接器指引提示（zh/en）。
+  - 旧 `POST /api/mcp-skill-panel/mcp/add`（global / project 两条写入路径）现在统一返回 400 明确提示“请通过 DSH 官方 MCP 连接器添加”，不再写 profile patch 或 `.dsh/mcps`；`/mcp/preview` 只保留只读转换调试。
+  - 文档/交接：统一官方连接器管理范围、manager/server 行不抢注、manager-only 条目状态并入方案见交接文档。
 
 ## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
 

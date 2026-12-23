@@ -1510,37 +1510,9 @@ export function makeRoutes(
     {
       kind: 'exact',
       path: `${API_PREFIX}/mcp/add`,
-      handler: handle('POST', async (req) => {
-        // 快速迁移添加：粘贴 JSON → target=global（profile patch）| project（.dsh/mcps/mcp.json）
-        const parsed = JSON.parse((await readBody(req)) || '{}') as {
-          json?: string
-          target?: string
-          workspace?: string
-        }
-        if (typeof parsed.json !== 'string' || parsed.json.trim().length === 0) throw new Error('json is required')
-        const target = parsed.target === 'project' ? 'project' : 'global'
-        const { servers, errors, warnings } = parseMcpServersJson(parsed.json)
-        if (errors.length > 0) throw new Error(`转换失败：${errors.join('；')}`)
-        if (Object.keys(servers).length === 0) throw new Error('没有可添加的 MCP server')
-        if (target === 'global') {
-          const result = await addGlobalMcp(ctx, servers)
-          if (result.added === 0) {
-            throw new Error(`全部跳过（已存在或挂载失败）：${result.skipped.join('、') || '未知原因'}`)
-          }
-          invalidateMcp()
-          return { target, ...result, warnings }
-        }
-        // project：写入 <workspace>/.dsh/mcps/mcp.json 并重扫挂载（立即生效）
-        // 目标工作区：显式传参 > 最近进入会话的工作区（随切换更新）> resolveAgent 兜底
-        let workspace = typeof parsed.workspace === 'string' && parsed.workspace.length > 0 ? parsed.workspace : undefined
-        if (!workspace) workspace = getActiveWorkspace() ?? resolveAgent(ctx, undefined)?.session?.header?.cwd
-        if (typeof workspace !== 'string' || workspace.length === 0) {
-          throw new Error('project 目标需要 workspace（当前会话工作空间）')
-        }
-        const written = await writeProjectMcp(workspace, servers)
-        await remountWorkspace(ctx, workspace)
-        invalidateMcp()
-        return { target: 'project', ...written, workspace, added: Object.keys(servers).length, warnings }
+      handler: handle('POST', async () => {
+        // 0.8.2：MCP 添加统一收口到 DSH 官方连接器；旧面板入口（含全局/项目）只返回明确迁移提示，不再写 patch 或 .dsh/mcps。
+        throw new Error('面板不再提供添加 MCP；请通过 DSH 官方 MCP 连接器添加。')
       }, true),
     },
   ]
