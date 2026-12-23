@@ -11,6 +11,7 @@
 - 🧾 **摘要与实况同口径**：`[开]/[关]` 改为真实常驻挂载态；摘要/表头按本次 `exec.agent` 的实际 gate 输出，未启用隐藏的模型不再被宣称全部隐藏；hideAll 生效时才说全部经检索调用。
 - 🔌 **实机二轮发现并修复：`!!js` 配置求值**。registry 树里 disabled 行的 `headers.Authorization` / `env.MIMO_API_KEY` 等仍是 `{__jsExpr}` 包装，旧映射把对象直接交给官方 mcpManager schema，exa / mimo-image 注册被拒且日志只有一次警告。现在先用 loader 官方 `interpolate(e.ctx, config)` 递归求值，再按白名单映射；只接管 disabled 配置载体与 preset 行，已由官方 loader 直接运行的 host 行（sandboxie）不再重复 register。
 - 💬 **模型调用提示对齐语义甲**：`dsh_mcp_search` 命中后的 hint 不再教模型 `await tools["mcp__…"]` 直调（该绑定已被隐藏），统一指向 `dsh_mcp_call`；`[开]/[关]` 按 mcpManager 真实状态（含 native host 行）判定，不再把注册成功但连接失败的 instance 说成在跑。
+- 🩺 **实机终验补修：原生 host 行不能凭 enabled 报 [开]**。跳过重复 register 后，原生 loader 行仍可能处于重连/未注册工具状态；`installedInventory` 现要求该 server 的工具确实出现在当前工具表才计 mounted，避免旧 catalog 快照造成“摘要可调用、实际 dsh_mcp_call 超时”的假阳性。注：本机 `mcp-sandboxie` 改为 disabled 配置载体，由本插件统一经官方 mcpManager 挂载。
 
 ## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
 

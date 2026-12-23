@@ -634,11 +634,21 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
           if (typeof view?.name === 'string' && typeof view.status?.state === 'string') runtimeStates.set(view.name, view.status.state)
         }
       } catch { /* 状态面不可用：回退注册表 */ }
+      // 原生 host 行（不由我们 register）只有在工具真的出现在工具表里才算在跑；不能仅凭
+      // loader 行 enabled / fiber active 就报 [开]：SbieMcp 这类 stdio server 可能正在重连，
+      // 此时 catalog 的旧快照仍在，假 [开] 会把 dsh_mcp_call 最终超时说成可用。
+      const nativeWithTools = new Set<string>()
+      try {
+        for (const tool of ctx.tools.getAll()) {
+          const owner = serverOfMcp(String(tool.name ?? ''))
+          if (owner !== null) nativeWithTools.add(owner)
+        }
+      } catch { /* 工具表暂不可读：原生行保守按未运行处理 */ }
       return [...rows].map(([server, row]) => {
         const state = runtimeStates.get(server)
         const oursRunning = phase2Mounted.has(server)
           && (state === undefined || state === 'connected' || state === 'connecting' || state === 'reconnecting')
-        const mounted = row.nativeActive || oursRunning
+        const mounted = row.nativeActive ? nativeWithTools.has(server) : oursRunning
         return { server, open: mounted, enabled: row.enabled, mounted }
       })
     },
