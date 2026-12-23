@@ -51,6 +51,8 @@ import { isMcpEntry, serverNameOf } from './mcp-entry'
 export interface StandingMount {
   presetId?: string
   tree?: StandingTree
+  /** rc.1+ registry generation 自己的作用域 key（预设根，不是某个 agent）；采集不受 per-agent restrict 影响。 */
+  scopeKey?: object
 }
 
 /** standing 组合的 EntryTree（PresetTree extends Include 的公开子集）。 */
@@ -106,10 +108,10 @@ export function presetMounts(): StandingMount[] {
   if (registryInstance?.generations instanceof Map) {
     try {
       const out: StandingMount[] = []
-      for (const gen of registryInstance.generations.values()) {
+      for (const [scopeKey, gen] of registryInstance.generations) {
         const tree = gen?.mount?.tree
         if (!tree || typeof tree.entries !== 'function') continue
-        out.push({ presetId: gen?.mount?.presetId, tree })
+        out.push({ presetId: gen?.mount?.presetId, tree, scopeKey: scopeKey as object })
       }
       // 空 = 宿主确实无挂载：直接返回，不要落到路径 2 混淆 apiVia 判定
       //（livePresetMounts 在 0.2.1 宿主本就不存在，空回退只会拖慢）。
@@ -140,6 +142,18 @@ export function presetMounts(): StandingMount[] {
   // 路径 3：两条路都不可用 → 降级（可见性不过滤、开关只记意图），绝不 throw。
   diag = { ...diag, apiAvailable: false, apiVia: 'none', apiError: 'no registry access: agentPresets service not bound and livePresetMounts not exported', mountsSeen: 0, lastPresetIds: [] }
   return []
+}
+
+/**
+ * 当前所有已挂载预设根作用域 key。catalog 采集必须看这些未加 per-agent 限制的视图
+ * （routine snapshot 若借用某个 agent 的 key，会被 restrict deny 得一条 mcp 也采不到）。
+ */
+export function presetScopeKeys(): object[] {
+  const out: object[] = []
+  for (const m of presetMounts()) {
+    if (m.scopeKey !== undefined && typeof m.scopeKey === 'object') out.push(m.scopeKey)
+  }
+  return out
 }
 
 /**

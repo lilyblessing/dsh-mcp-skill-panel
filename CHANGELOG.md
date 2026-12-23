@@ -2,6 +2,14 @@
 
 > 本文件由 README.md「📋 变更日志」章节迁出（2026-10-19 README 重构），历史条目原样保留。
 
+## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
+
+- 🕳 **修复隐藏只作用在临时空 scope**：`tools.restrict()` 按**调用它的上下文**所属作用域生效，旧 `applyAgentHide` 在插件 ctx 下 `createScope` 再 restrict 只限制那个没人使用的 scope。现改为直接 `agent.ctx.tools.restrict({ deny })` 并返回官方精确 disposer，不再新建 scope fiber；deny 名单从插件根的无作用域基线计算，避免从已被自己隐藏的视图反推导致自触发。
+- 🔁 **恢复会话也隐藏**：`installAgentRestrictHide` 先监听再 `ctx.agents.list()` seed 已有 agents（rc.5 重启 resume 的 agent 不会再发 agent/created），随后 agent/created / tools/change 继续增量对账；500 次 tools/change 幂等验证通过。
+- 📦 **mount-all 真正覆盖 preset 行**：旧实现只 setTimeout(0) 跑一次，web 启动时 preset registry 尚未挂完 → 只见 host 行。改为幂等 reconcile + 有限退避重试（约 21s）+ agent/created 唤醒；pending 去重、生命周期 epoch 防迟到挂载复活，失败逐 server 告警不再静默。顺带补上 `phase2MountCtx` 从未赋值导致 idleUnload 后无法重挂的缺口。
+- 📸 **catalog 采集不再被 restrict 采空**：`snapshotEnabled` 改用无作用域全局根 ∪ 各 preset generation 根的未受限视图并集，按真实 `mcp__<server>__` schema 反推 server 写快照（不再依赖行是否 disabled / 行枚举齐全）；按需挂载成功后由 tools/change + requestSnapshot 自动补采。preset 行尚未枚举时禁止 prune，避免早期 host 单行把其余 last-good 删光。
+- 🧾 **摘要与实况同口径**：`[开]/[关]` 改为真实常驻挂载态；摘要/表头按本次 `exec.agent` 的实际 gate 输出，未启用隐藏的模型不再被宣称全部隐藏；hideAll 生效时才说全部经检索调用。
+
 ## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
 
 - 🐛 **修复 `installAgentRestrictHide` 与 0.3.0 `tools.restrict()` 的自触发死循环（内存泄漏 / 界面卡死）**：`ScopedLayers.effect()` 在施加与撤销 restrict 时都会同步 emit `tools/change`，原监听器无条件重建 scope + restrict，导致每轮新建 scope fiber 永不回收（实测 3 分钟 11 万+ 个），且每次 `internal/plugin`/`internal/status` 触发 experimental-inspector 全量快照保留对象 → 内存线性飙升（5.8G）、CPU 打满、Web UI 无响应。改为幂等对账（先用临时 key 读应 deny 名单，与上次相同即跳过重建）+ 重入排队（自身事件只入队，本轮结束统一补算）。

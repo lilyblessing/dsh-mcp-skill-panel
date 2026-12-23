@@ -125,10 +125,12 @@ export interface McpControlCtx {
         tools: number;
         joined: boolean;
     } | null>;
-    /** 0.6.0：已安装（配置里存在该行）的 MCP server 清单，含用户关闭的。 */
+    /** 已安装 MCP server 清单（含用户关闭的）：enabled=配置开关，open/mounted=真实常驻挂载态。 */
     installedInventory?(): Array<{
         server: string;
         open: boolean;
+        enabled?: boolean;
+        mounted?: boolean;
     }>;
     /**
      * P3b（G3 / 评审风险 7）：中间层隐藏范围的**当下值**（函数式读取，非快照）。
@@ -306,6 +308,22 @@ export declare function reaperDiagnostics(): ReaperDiag & {
  */
 export declare function createMcpCallController(ctx: Context, caches: McpControlCtx): McpCallController;
 /**
+ * mcp_search 空查询的 server 清单（0.6.0 重写为「**已安装**」而非「在跑的」）。
+ *
+ * 关键修复动机（P1 实验实测）：原实现只遍历 catalog，而 catalog 只对**运行过的**
+ * 行采快照 → 用户关掉且从未运行过的 server 既不在 catalog、又不在 loader，
+ * 于是模型**完全不知道它存在**，「关着的 server 可被按需拉起」这条 rc.8 语义落空。
+ *
+ * 现在的数据源是「已安装行（standing 树，含关闭行）∪ catalog ∪ Config.serverSummary」：
+ * - 已安装行给出权威的开关状态（open/closed）；
+ * - 摘要优先取 `serverSummary` 配置，其次 catalog 里第一个工具的描述（截断）；
+ * - 无快照的行显式标注「无工具快照，首次按需调用时会自动拉起采集」。
+ */
+type McpGateView = {
+    on: boolean;
+    hideAll: boolean;
+};
+/**
  * 空查（能力摘要表）的首行文案 —— 必须与本次装配的**实际可见性**同口径（G3）。
  *
  * - `hidesAll=false`（隐藏范围 = 仅手动停用）：手动启用的 server 确实对模型可见，
@@ -319,11 +337,11 @@ export declare function createMcpCallController(ctx: Context, caches: McpControl
  * @param openCount - 其中处于打开（已挂载）状态的数量。
  * @param hidesAll - 中间层隐藏范围是否为 'all'。
  */
-export declare function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean): string;
+export declare function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean, gateActive?: boolean): string;
 /**
  * 注册 mcp_search + mcp_call 两个模型工具。`controller` 必须是调用方持有的唯一
  * 控制层实例（与空闲回收器共享同一引用计数/owner 状态），否则回收与调用不同步。
  * 返回合并 disposer。
  */
-export declare function installMcpControlTools(ctx: Context, control: McpControlCtx, controller: McpCallController): () => void;
+export declare function installMcpControlTools(ctx: Context, control: McpControlCtx, controller: McpCallController, visibilityFor?: (agent: Agent | undefined) => McpGateView): () => void;
 export {};

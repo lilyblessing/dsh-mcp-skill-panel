@@ -41,13 +41,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Catalog, CatalogEntry } from './catalog'
-import { snapshotFromSchemas, loadCatalog, saveCatalog } from './catalog'
+import { snapshotFromSchemas, serverOfMcp, loadCatalog, saveCatalog } from './catalog'
 import { hiddenForAssembly, type AssemblyGate } from './filter'
 import { installAgentRestrictHide } from './agent-hide'
 import type { McpControlCtx, McpCallController } from './mcpcall'
 import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } from './mcpcall'
 import { isMcpEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
-import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry } from './standing-rows'
+import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry, presetScopeKeys } from './standing-rows'
 import { createGatewayState, disposeGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
 import { mountOneServer, managedEntryFromConfig } from './middleware-mount'
 
@@ -188,7 +188,53 @@ const CATALOG_PERSIST_DEBOUNCE_MS = 300
 /** 语义甲 Phase2（opt-in 闲置卸载）运行时表：config 供重挂、mounted 供卸载、mountCtx 带 mcpManager。 */
 const phase2Configs = new Map<string, Record<string, unknown>>()
 const phase2Mounted = new Map<string, () => unknown>()
+/** 在途挂载：同一个 server 的并发 reconcile / 按需重挂只 register 一次。 */
+const phase2Pending = new Map<string, Promise<void>>()
 let phase2MountCtx: Context | null = null
+/** 生命周期代次：teardown 后迟到的 mount Promise 只能自毁，不得把 disposer 塞回新代。 */
+let phase2Epoch = 0
+
+/** 幂等挂起单个 server（Phase2 重挂与启动 reconcile 共用）。调用方负责 catch。 */
+async function phase2MountServer(serverName: string): Promise<void> {
+  if (phase2Mounted.has(serverName)) return
+  const inflight = phase2Pending.get(serverName)
+  if (inflight !== undefined) return inflight
+  const entry = phase2Configs.get(serverName)
+  const mountCtx = phase2MountCtx
+  if (entry === undefined || mountCtx === null) return
+  const epoch = phase2Epoch
+  const pending = mountOneServer(mountCtx, serverName, entry).then((dispose) => {
+    if (epoch !== phase2Epoch || phase2MountCtx !== mountCtx) {
+      try { void dispose() } catch { /* ignore */ }
+      return
+    }
+    phase2Mounted.set(serverName, dispose)
+  }).finally(() => {
+    if (phase2Pending.get(serverName) === pending) phase2Pending.delete(serverName)
+  })
+  phase2Pending.set(serverName, pending)
+  return pending
+}
+
+async function phase2UnmountServer(serverName: string): Promise<void> {
+  const inflight = phase2Pending.get(serverName)
+  if (inflight !== undefined) await inflight.catch(() => undefined)
+  const dispose = phase2Mounted.get(serverName)
+  if (dispose === undefined) return
+  phase2Mounted.delete(serverName)
+  await dispose()
+}
+
+/** 释放本代全部挂载；先作废代次，在途 Promise 完成后自行 dispose，不复活已清除的表。 */
+function phase2Clear(): void {
+  phase2Epoch += 1
+  phase2MountCtx = null
+  phase2Configs.clear()
+  phase2Pending.clear()
+  const owned = [...phase2Mounted.values()]
+  phase2Mounted.clear()
+  for (const dispose of owned) { try { void dispose() } catch { /* ignore */ } }
+}
 
 /** part=all（缺省）时的完整响应 */
 export type RuntimeState = McpView & SkillsView
@@ -341,13 +387,36 @@ async function persistCatalog(next: () => Context, runtime: CatalogRuntime): Pro
  * 进程级缓存：apply 早期预热一次，快照与面板路径共用同一 standing scope key
  *（0.1.7 该 key 是 acquireScope 的**租约**，卸载时由 ctx.effect 归还，见下）。
  */
-async function resolveScopeSchemas(
-  ctx: Context,
-  caches: DomainCaches,
-): Promise<Array<{ name?: unknown; description?: unknown; parameters?: unknown }>> {
-  const scopeKey = await resolveCollectScopeKey(ctx, undefined)
-  if (scopeKey === undefined) return []
-  return getSchemasView(ctx, caches, scopeKey, 500)
+type CatalogSchema = { name?: unknown; description?: unknown; parameters?: unknown }
+
+/**
+ * catalog 的采集口径：**未受限的根/预设根视图并集**，绝不借用某个 agent 的 scope。
+ * 语义甲下每个 agent 都被 restrict deny 全部 mcp__（包括已恢复的旧会话）；
+ * getSchemasView(agentScopeKey) 只会得到 0 条 mcp，按它快照会把 catalog 采空。
+ * - 无参 getAll：全局注册（mcpManager 常驻 server 落在这里）；
+ * - 各 generation 的 scopeKey：官方预设行自己的注册（如仍在运行的 mcp-client）。
+ * 去重后返回；老宿主拿不到 generation key 时回退旧的 standing 租约。
+ */
+async function resolveScopeSchemas(ctx: Context, caches: DomainCaches): Promise<CatalogSchema[]> {
+  const merged = new Map<string, CatalogSchema>()
+  const add = (list: ReadonlyArray<CatalogSchema>): void => {
+    for (const schema of list) {
+      const name = String(schema?.name ?? '')
+      if (name.length > 0 && !merged.has(name)) merged.set(name, schema)
+    }
+  }
+  add(getSchemasView(ctx, caches, undefined, 500))
+  const keys = presetScopeKeys()
+  for (const key of keys) {
+    try { add(getSchemasView(ctx, caches, key, 500)) } catch { /* 某代际正在卸载：其余视图照采 */ }
+  }
+  if (keys.length === 0) {
+    try {
+      const scopeKey = await resolveCollectScopeKey(ctx, undefined)
+      if (scopeKey !== undefined) add(getSchemasView(ctx, caches, scopeKey, 500))
+    } catch { /* 无 standing 租约：只保留全局视图 */ }
+  }
+  return [...merged.values()]
 }
 
 /** 对所有当前 enabled 的 mcp server 重新快照。 */
@@ -386,14 +455,15 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
     // 而 preset 行挂在 standing 组合 → 永远采不到 → 面板上"关掉的 server"在 catalog 里
     // 没有快照（实测：snapshotEnabled 能看到 57 个 MCP 工具，却从不为 calcmcp 写一条）。
     // 先合并两侧行、按 serverName 去重，再对**运行中的行**采快照（行级 enabled 语义不变）。
-    const rowsByName = new Map<string, Entry>()
-    for (const entry of [...ctx.loader.entries(), ...standingMcpEntries()]) {
-      if (!isMcpEntry(entry)) continue
-      if (!rowsByName.has(serverNameOf(entry))) rowsByName.set(serverNameOf(entry), entry)
+    // 语义甲：catalog 只认真实注册出来的工具，不再用「行是否 disabled」决定采不采。
+    // 已挂载 server 的工具名是命名空间的唯一可靠事实源；disabled 行由 mount-all 常驻后
+    // 同样会出现在 schemas 中。按 mcp__<server>__ 前缀反推 server，避免行枚举不完整时漏采。
+    const activeServers = new Set<string>()
+    for (const schema of schemas) {
+      const serverName = serverOfMcp(String(schema?.name ?? ''))
+      if (serverName !== null) activeServers.add(serverName)
     }
-    for (const [serverName, entry] of rowsByName) {
-      // 语义甲：disabled 行也可能被 mount-all 经 mcpManager 挂着（server 常驻）→ 不再按 disabled 跳过；
-      // 真没工具的行由下方 tools.length===0 跳过（保 last-good），故不会把停用空行写成空快照。
+    for (const serverName of activeServers) {
       let tools: CatalogEntry[]
       try {
         tools = snapshotFromSchemas(schemas, serverName)
@@ -417,12 +487,14 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
     // 原实现只看 loader，而 preset 行不在 loader 里 → 用户关掉一行后它立刻掉出
     // alive → 快照被 prune 删掉 → mcp_search 再也搜不到（P1 实验失败的直接机制）。
     // 现在只要配置里还有这一行就保留快照，关掉只是"不运行"，不代表"没安装"。
-    const alive = new Set<string>()
-    for (const entry of [...ctx.loader.entries(), ...standingMcpEntries()]) {
-      if (!isMcpEntry(entry)) continue
-      alive.add(serverNameOf(entry))
-    }
-    if (alive.size > 0) {
+    const loaderRows = [...ctx.loader.entries()].filter(isMcpEntry)
+    const standingRows = standingMcpEntries().filter(isMcpEntry)
+    const alive = new Set<string>([...activeServers, ...phase2Configs.keys(), ...phase2Mounted.keys()])
+    for (const entry of [...loaderRows, ...standingRows]) alive.add(serverNameOf(entry))
+    // 启动早于 preset registry 挂载完成时，standingRows=[] 是「尚未发现」不是「已卸载」。
+    // 旧实现在此时用 host 的 sandboxie 撑起 alive 并 prune 掉其余 last-good —— catalog
+    // 只剩 sandboxie 的来源之一。只有预设行确实已枚举出来后才允许清理失效条目。
+    if (standingRows.length > 0) {
       for (const key of Object.keys(next)) {
         if (!alive.has(key)) {
           delete next[key]
@@ -491,16 +563,11 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
     resolveEntry: (serverName) => findMcpEntry(ctx, serverName),
     // 语义甲 Phase2（opt-in 闲置卸载）：调用时若已卸载则从缓存的 config 重挂；卸载即 dispose。
     mountServer: async (serverName: string) => {
-      if (phase2Mounted.has(serverName)) return
-      const cfg = phase2Configs.get(serverName)
-      if (!cfg || !phase2MountCtx) return
-      try { phase2Mounted.set(serverName, await mountOneServer(phase2MountCtx, serverName, cfg)) } catch { /* ignore */ }
+      // 已常驻则 no-op；闲置卸载后按缓存配置重挂；与启动 reconcile 共用 pending 去重。
+      try { await phase2MountServer(serverName) } catch { /* 调用方走原有错误路径 */ }
     },
     unmountServer: async (serverName: string) => {
-      const d = phase2Mounted.get(serverName)
-      if (!d) return
-      phase2Mounted.delete(serverName)
-      try { await d() } catch { /* ignore */ }
+      try { await phase2UnmountServer(serverName) } catch { /* ignore */ }
     },
     serverTimeoutMs: (serverName) => serverTimeoutMs(ctx, serverName),
     // 0.5.6 预设行直通：call() 在 loader miss 时按 serverName 找当前会话
@@ -549,8 +616,20 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
       return { tools: tools.length, joined: false }
     },
 
-    /** 0.6.0：已安装的 MCP server 清单（含用户关闭的，来自 standing 树）。 */
-    installedInventory: () => installedMcpRows().map((row) => ({ server: row.serverName, open: row.open })),
+    /** 已安装 MCP server 清单（preset standing ∪ host loader）：enabled=配置开关，open=真实常驻挂载态。 */
+    installedInventory: () => {
+      const rows = new Map<string, { enabled: boolean }>()
+      for (const row of installedMcpRows()) rows.set(row.serverName, { enabled: row.open })
+      for (const entry of ctx.loader.entries()) {
+        if (!isMcpEntry(entry)) continue
+        if (String((entry.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
+        rows.set(serverNameOf(entry), { enabled: entry.disabled !== true })
+      }
+      return [...rows].map(([server, row]) => {
+        const mounted = phase2Mounted.has(server)
+        return { server, open: mounted, enabled: row.enabled, mounted }
+      })
+    },
 
     /**
      * P3b（G3 / 评审风险 7）：中间层隐藏范围的**当下值**（函数式读取，非快照 ——
@@ -856,32 +935,88 @@ export function apply(ctx: Context, config: Config = {}): void {
     try {
       // 语义甲：mcp__ 隐藏改由 installAgentRestrictHide（restrict deny all）负责；旧装配过滤/SDK段/definitions/直调守卫不再安装（真机 e2e 验证 restrict 单独即可隐藏）。
       disposers.push(installAgentRestrictHide(ctx, { gateFor, buildVisibility, isHidden: hiddenForAssembly }))
-      disposers.push(installMcpControlTools(ctx, control, controller))
+      disposers.push(installMcpControlTools(ctx, control, controller, gateFor))
       // 语义甲 Phase1：把全部 MCP server 一次性挂到官方 mcpManager（常驻）。时序注意：
       // apply() 同步期 ctx.mcpManager / ctx.loader.entries 可能尚未就绪 → 注入 mcpManager 后
       // 延迟一拍、实时重读 entries 再挂，避免早跑成空集（真 host e2e 实测的 0 挂载 bug）。
-      const doMountAll = (mountCtx: Context): void => {
-        const specs: Array<{ name: string; entry: Record<string, unknown> }> = []
+      type MountSpec = { name: string; entry: Record<string, unknown> }
+      /**
+       * 一次幂等对账：只负责「把当前发现的、尚未挂载的 server 交给 mcpManager.register」。
+       * - 不要求一次看全：启动时 preset registry 的 generation 往往晚于本插件 apply 完成，
+       *   因此由 inject 回调里的有限退避重试 + agent/created 唤醒反复调用本函数；
+       * - 已挂载/在途不重复 register；官方 mcpManager 原本已配置的同名 server 直接复用不抢注；
+       * - 失败必须逐 server 告警（旧实现 catch 完全静默，线上无法区分未发现 vs register 失败）。
+       */
+      const doMountAll = (mountCtx: Context, onError?: (name: string, error: unknown) => void): void => {
+        const specs = new Map<string, Record<string, unknown>>()
         for (const e of [...ctx.loader.entries(), ...standingMcpEntries()]) {
           if (!isMcpEntry(e)) continue
           // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
           if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
           const managed = managedEntryFromConfig(mcpEntryConfig(e))
-          if (managed) specs.push({ name: serverNameOf(e), entry: managed })
+          if (!managed) continue
+          const serverName = serverNameOf(e)
+          // loader 行优先于 standing 行；同名只取第一份，避免双挂。
+          if (!specs.has(serverName)) specs.set(serverName, managed)
         }
-        if (specs.length === 0) return
-        for (const spec of specs) {
-          phase2Configs.set(spec.name, spec.entry)
-          void mountOneServer(mountCtx, spec.name, spec.entry)
-            .then((d) => { phase2Mounted.set(spec.name, d) })
-            .catch((error) => { ctx.logger.warn?.(`mcp-skill-panel: mount "${spec.name}" failed: ${(error as Error)?.message ?? error}`) })
+        if (specs.size === 0) return
+        const managedByOther = new Set<string>()
+        try {
+          const mgr = (mountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; configured?: unknown }> } }).mcpManager
+          for (const view of mgr?.list?.() ?? []) {
+            if (view?.configured === true && typeof view.name === 'string') managedByOther.add(view.name)
+          }
+        } catch { /* list 不可用：按普通注册路径走，重名由 register 报错 */ }
+        for (const [name, entry] of specs) {
+          if (phase2Mounted.has(name) || phase2Pending.has(name)) continue
+          if (managedByOther.has(name)) continue
+          phase2Configs.set(name, entry)
+          void phase2MountServer(name).catch((error) => {
+            if (onError) onError(name, error)
+            else ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
+          })
         }
-        disposers.push(() => { for (const d of phase2Mounted.values()) { try { void d() } catch { /* ignore */ } } phase2Mounted.clear() })
       }
+      // 统一的挂载世代清理：旧 AutoManage 重配 / 插件卸载 / 热重载都会走这里。
+      let mountsStopped = false
+      let stopMountDrivers: (() => void) | undefined
+      disposers.push(() => {
+        mountsStopped = true
+        stopMountDrivers?.()
+        phase2Clear()
+      })
       // cordis 访问 ctx.mcpManager 必须经 inject（否则 "cannot get property without inject"）。
       // inject 回调的 child 才带 mcpManager → 用 child 作为挂载 ctx（loader 枚举仍用外层 ctx）。
       try {
-        ctx.inject(['mcpManager'] as never, (child: Context) => { setTimeout(() => doMountAll(child), 0) })
+        ctx.inject(['mcpManager'] as never, (child: Context) => {
+          if (mountsStopped) return
+          phase2MountCtx = child
+          let timer: ReturnType<typeof setTimeout> | undefined
+          let driverStopped = false
+          const reported = new Set<string>()
+          const stop = (): void => { driverStopped = true; if (timer !== undefined) { clearTimeout(timer); timer = undefined } }
+          const run = (): void => {
+            if (driverStopped || mountsStopped) return
+            try { doMountAll(child, (name, error) => {
+              if (reported.has(name)) return
+              reported.add(name)
+              ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
+            }) } catch (error) { ctx.logger.warn?.(`mcp-skill-panel: mount-all reconcile failed: ${messageOf(error)}`) }
+          }
+          // 总等待约 20.8s：registry 里的 preset 定义异步 mount（含 MCP 子行审计）通常远早于此完成。
+          // 每次 run 都是幂等对账；发现齐后多余轮次只做 Map 查询，不重复 register。
+          const retryDelays = [0, 50, 150, 350, 750, 1500, 3000, 5000, 5000, 5000]
+          const tick = (index: number): void => {
+            if (driverStopped || mountsStopped) return
+            run()
+            if (index + 1 < retryDelays.length) {
+              timer = setTimeout(() => { timer = undefined; tick(index + 1) }, retryDelays[index + 1])
+            }
+          }
+          const offCreated = ctx.on('agent/created', () => { run(); return undefined })
+          stopMountDrivers = () => { stop(); offCreated() }
+          tick(0)
+        })
       } catch {
         ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
       }

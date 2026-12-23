@@ -48,6 +48,8 @@ import type { Entry } from '@deepseek-ai/cordis-plugin-loader';
 export interface StandingMount {
     presetId?: string;
     tree?: StandingTree;
+    /** rc.1+ registry generation 自己的作用域 key（预设根，不是某个 agent）；采集不受 per-agent restrict 影响。 */
+    scopeKey?: object;
 }
 /** standing 组合的 EntryTree（PresetTree extends Include 的公开子集）。 */
 export interface StandingTree {
@@ -72,6 +74,11 @@ declare let diag: {
  * 过滤掉没有 tree / tree 无 entries() 的项（防御畸形挂载）。
  */
 export declare function presetMounts(): StandingMount[];
+/**
+ * 当前所有已挂载预设根作用域 key。catalog 采集必须看这些未加 per-agent 限制的视图
+ * （routine snapshot 若借用某个 agent 的 key，会被 restrict deny 得一条 mcp 也采不到）。
+ */
+export declare function presetScopeKeys(): object[];
 /**
  * 在 standing 树里按 serverName 找 MCP 行。先遍历 `livePresetMounts()`；
  * 无挂载且给了 agentCtx 时再用 `standingMountFor(agentCtx)` 兜一次

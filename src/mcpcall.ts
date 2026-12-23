@@ -204,8 +204,8 @@ export interface McpControlCtx {
     schemas: ReadonlyArray<{ name?: unknown; description?: unknown; parameters?: unknown }>,
   ): Promise<{ tools: number; joined: boolean } | null>
 
-  /** 0.6.0：已安装（配置里存在该行）的 MCP server 清单，含用户关闭的。 */
-  installedInventory?(): Array<{ server: string; open: boolean }>
+  /** 已安装 MCP server 清单（含用户关闭的）：enabled=配置开关，open/mounted=真实常驻挂载态。 */
+  installedInventory?(): Array<{ server: string; open: boolean; enabled?: boolean; mounted?: boolean }>
 
   /**
    * P3b（G3 / 评审风险 7）：中间层隐藏范围的**当下值**（函数式读取，非快照）。
@@ -1236,10 +1236,17 @@ const SUMMARY_MAX_LEN = 80
  * - 摘要优先取 `serverSummary` 配置，其次 catalog 里第一个工具的描述（截断）；
  * - 无快照的行显式标注「无工具快照，首次按需调用时会自动拉起采集」。
  */
-function buildSummary(control: McpControlCtx): Array<{ server: string; summary: string; open: boolean; tools: number | null }> {
+type McpGateView = { on: boolean; hideAll: boolean }
+
+function buildSummary(control: McpControlCtx, gate?: McpGateView): Array<{ server: string; summary: string; open: boolean; tools: number | null }> {
   const catalog = control.getCatalog()
-  const installed = new Map<string, boolean>()
-  for (const row of control.installedInventory?.() ?? []) installed.set(row.server, row.open)
+  const installed = new Map<string, { enabled: boolean; mounted: boolean }>()
+  for (const row of control.installedInventory?.() ?? []) {
+    const mounted = row.mounted ?? row.open
+    installed.set(row.server, { mounted, enabled: row.enabled ?? row.open })
+  }
+  const gateOn = gate?.on ?? true
+  const hidesAll = gate?.hideAll ?? (control.middleLayerHides?.() === 'all')
 
   const servers = new Set<string>([...installed.keys(), ...Object.keys(catalog), ...Object.keys(control.serverSummary)])
   const lines: Array<{ server: string; summary: string; open: boolean; tools: number | null }> = []
@@ -1256,9 +1263,14 @@ function buildSummary(control: McpControlCtx): Array<{ server: string; summary: 
     } else {
       summary = '（无工具快照：首次按需调用时会自动拉起并采集）'
     }
-    lines.push({ server, summary, open: installed.get(server) ?? true, tools })
+    // [开] 的口径随本次调用的有效策略：all=真实常驻即开；disabled=常驻且配置启用才对模型可见；
+    // gate 未启用（该模型不走中间层）时全部常驻直连。st 缺失（如 catalog 里保存的由官方
+    // mcpManager 自管 server）按已挂载处理。
+    const st = installed.get(server)
+    const open = st === undefined ? true : !gateOn || hidesAll ? st.mounted : st.mounted && st.enabled
+    lines.push({ server, summary, open, tools })
   }
-  // 开着（已挂载）的排前面，其余按名字
+  // 开着（已挂载/可见）的排前面，其余按名字
   lines.sort((a, b) => Number(b.open) - Number(a.open) || a.server.localeCompare(b.server))
   return lines
 }
@@ -1277,7 +1289,10 @@ function buildSummary(control: McpControlCtx): Array<{ server: string; summary: 
  * @param openCount - 其中处于打开（已挂载）状态的数量。
  * @param hidesAll - 中间层隐藏范围是否为 'all'。
  */
-export function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean): string {
+export function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean, gateActive = true): string {
+  if (!gateActive) {
+    return `已安装 ${total} 个 MCP server（本会话未启用中间层隐藏：${openCount} 个已挂载运行，MCP 工具对模型直接可见；[开]/[关] 只表示 server 是否已挂载在运行）。`
+  }
   if (hidesAll) {
     return (
       `已安装 ${total} 个 MCP server（本会话的中间层隐藏范围=全部：MCP 工具一律不直连模型，` +
@@ -1291,7 +1306,12 @@ export function buildSummaryHeader(total: number, openCount: number, hidesAll: b
   )
 }
 
-function registerMcpSearchTool(ctx: Context, control: McpControlCtx, controller: McpCallController): () => void {
+function registerMcpSearchTool(
+  ctx: Context,
+  control: McpControlCtx,
+  controller: McpCallController,
+  visibilityFor?: (agent: Agent | undefined) => McpGateView,
+): () => void {
   const definition = defineTool({
     name: MCP_SEARCH_TOOL,
     description:
@@ -1417,11 +1437,17 @@ function registerMcpSearchTool(ctx: Context, control: McpControlCtx, controller:
         return toJson({ ok: true, kind: 'search', query, count: hits.length, limit: topK, hits })
       }
 
-      const servers = buildSummary(control)
+      // 摘要按本次调用者（exec.agent）的实际 gate 出文案：全局 hides=all 不等于每个模型
+      // 都启用了隐藏（autoManageByRoute 覆盖下，未走中间层的模型仍原生直连）。
+      // root/unscoped 调用无 exec.agent 时沿用运行策略作为最保守口径。
+      const gate: McpGateView = visibilityFor
+        ? visibilityFor(exec?.agent)
+        : { on: true, hideAll: control.middleLayerHides?.() === 'all' }
+      const servers = buildSummary(control, gate)
       const openCount = servers.filter((s) => s.open).length
       const text = [
-        // G3：hides='all' 时不得宣称「已打开并对模型可见」（与装配期 gateFor 同口径）
-        buildSummaryHeader(servers.length, openCount, control.middleLayerHides?.() === 'all'),
+        // G3：仅当 hideAll 对本调用者实际生效时，才宣称全部隐藏。
+        buildSummaryHeader(servers.length, openCount, gate.on && gate.hideAll, gate.on),
         ...servers.map((s) => `- ${s.server} [${s.open ? '开' : '关'}]${s.tools === null ? '' : ` (${s.tools} 工具)`}: ${s.summary}`),
       ].join('\n')
       return toJson({ ok: true, kind: 'summary', summary: text, servers, count: servers.length })
@@ -1506,11 +1532,16 @@ function registerMcpCallTool(ctx: Context, controller: McpCallController): () =>
  * 控制层实例（与空闲回收器共享同一引用计数/owner 状态），否则回收与调用不同步。
  * 返回合并 disposer。
  */
-export function installMcpControlTools(ctx: Context, control: McpControlCtx, controller: McpCallController): () => void {
+export function installMcpControlTools(
+  ctx: Context,
+  control: McpControlCtx,
+  controller: McpCallController,
+  visibilityFor?: (agent: Agent | undefined) => McpGateView,
+): () => void {
   return ctx.effect(() => {
     const disposers: Array<() => void> = []
     try {
-      disposers.push(registerMcpSearchTool(ctx, control, controller))
+      disposers.push(registerMcpSearchTool(ctx, control, controller, visibilityFor))
       disposers.push(registerMcpCallTool(ctx, controller))
     } catch (error) {
       for (const d of disposers) d()

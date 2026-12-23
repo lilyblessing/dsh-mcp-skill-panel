@@ -1613,6 +1613,9 @@ check('G3：hideAll 下空查摘要不再宣称 server「对模型可见」', ()
   )
   assert.ok(hidesAll.includes('10'), '数量仍需如实给出')
   assert.ok(hidesAll.includes('挂载'), 'hideAll 下 [开] 的语义应被说明为挂载态，而非模型可见')
+  const gateOff = index.buildSummaryHeader(10, 4, true, false)
+  assert.ok(gateOff.includes('未启用中间层隐藏') && gateOff.includes('直接可见'), 'gate 未对调用者生效时不得宣称隐藏全部 MCP')
+  assert.ok(!gateOff.includes('一律不直连'), '路由覆盖未启用隐藏的模型应得到与其装配一致的文案')
 })
 
 // ── 会话透传（0.6.0：面板把「当前会话」带给 host；取不到会话时必须与不透传逐字节相同）─────

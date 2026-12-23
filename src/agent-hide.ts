@@ -1,16 +1,21 @@
 /**
- * 方案 D 隐藏引擎（DSH 0.3.0 的 ctx.tools API）：每 agent 一个 scope，用 ctx.tools.restrict({deny})
- * 把「该 agent 应隐藏」的 mcp 工具真正从该作用域移除 —— 模型看不到、PTC SDK 不含、guidance 不渲染。
+ * 方案 D 隐藏引擎（DSH 0.3.0 的 ctx.tools API）：每个 agent 用自己的作用域，
+ * 通过 agent.ctx.tools.restrict({deny}) 把该 agent 应隐藏的 mcp 工具真正从它的视图移除
+ * —— 模型看不到、PTC SDK 不含、guidance 不渲染；其他 agent 与 dsh_mcp_call 的无 agent
+ * 直派视图不受影响。
  *
- * 与 filter.ts 的 hiddenForAssembly 同源判定（由调用方以 isHidden 注入），保证「提示词看不到的也调不到」；
- * 本模块只负责「算 deny → 施加 restrict → 变化时重建」，不含 server 可见性/gate 来源，便于在 0.3.0 harness 单测。
- *
- * 以**附加**方式接进中间层：restrict 只会隐藏 filter 本就要藏的那批工具（同一 isHidden 判定），
- * 只可能多藏、不会误显 → 与既有装配过滤并存时零回归风险，逐步替换后再移除旧钩子。
+ * 关键约束（rc.4/rc.5 官方源码）：
+ * - tools.restrict() 按 scopeOf(this.ctx) 把限制挂到**调用它的上下文**所在作用域。
+ *   必须用 agent.ctx.tools.restrict；在插件 ctx 下另建临时 scope 只会限制那个临时
+ *   scope，对真实 agent 零作用（旧实现即此错，且创建大量 scope fiber）。
+ * - restrict() 返回精确的同步 disposer，直接保存它即可；不要额外 createScope。
+ * - restrict/撤销都会同步 emit tools/change。名单必须从未受限的基线视图计算，
+ *   不能从已被自己 deny 的 agent 视图反推，否则会把「已隐藏」误判为空名单而反复重建。
+ * - agent.ctx 是 agent 自己的上下文，restrict 只作用于继承来的全局/预设工具；agent
+ *   自身作用域里的动态注册（例如官方 L1 on-demand 已加载工具）不由本模块处理。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createScope } from '@deepseek-ai/dsh-scope'
 
 export interface HideGate { on: boolean; hideAll: boolean }
 
@@ -22,15 +27,19 @@ export interface AgentHideOptions {
 
 interface ToolsLike {
   getAll(scope?: unknown): ReadonlyArray<{ name: string }>
-  restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): unknown
+  restrict(filter: { deny?: readonly string[]; allow?: readonly string[] }): () => void
 }
 
+interface AgentsLike { list(): Agent[] }
 interface Evented { on(event: string, cb: (payload?: unknown) => void): () => void }
 
-/** 计算对某 scope key 应 deny 的 mcp 工具名（读取该 scope 未限制时的全量工具）。 */
+/**
+ * 计算某 agent 应 deny 的 mcp 工具名。
+ * 从插件根 ctx 的无作用域（undefined）视图读全量注册基线：它包含全局与各预设根的
+ * 继承工具，但不受任何单个 agent 的 restrict 影响，因此对账可重复执行且结果稳定。
+ */
 export function computeAgentDeny(
   ctx: Context,
-  scopeKey: object,
   opts: AgentHideOptions,
   agent: Agent | undefined,
 ): string[] {
@@ -38,37 +47,37 @@ export function computeAgentDeny(
   if (!gate.on) return []
   const visibility = opts.buildVisibility()
   const tools = ctx.tools as unknown as ToolsLike
-  return tools.getAll(scopeKey).map((t) => t.name).filter((n) => opts.isHidden(n, gate, visibility))
-}
-
-/** 对单个 agent 施加隐藏；返回释放器与本次 deny 名单。dispose 撤销该 scope 上的 restrict。 */
-export function applyAgentHide(
-  ctx: Context,
-  agent: Agent | undefined,
-  opts: AgentHideOptions,
-): { dispose: () => void; deny: string[] } {
-  const key = {}
-  const scope = createScope(ctx, key)
-  const deny = computeAgentDeny(ctx, key, opts, agent)
-  if (deny.length > 0) (scope.ctx.tools as unknown as ToolsLike).restrict({ deny })
-  return { dispose: () => scope.dispose(), deny }
+  return tools.getAll(undefined).map((t) => t.name).filter((n) => opts.isHidden(n, gate, visibility))
 }
 
 /**
- * 装进插件：监听 agent/created · agent/disposed · tools/change，为每个 agent 建 scope + restrict，
- * server/gate 变化时重建。返回整体释放器。
+ * 对单个真实 agent 施加隐藏；返回精确 disposer 与本次 deny 名单。
+ * deny 为空时不调用 restrict（官方对空 filter 直接 throw），返回 no-op disposer。
+ */
+export function applyAgentHide(
+  ctx: Context,
+  agent: Agent,
+  opts: AgentHideOptions,
+): { dispose: () => void; deny: string[] } {
+  const deny = computeAgentDeny(ctx, opts, agent)
+  if (deny.length === 0) return { dispose: () => {}, deny }
+  const tools = agent.ctx.tools as unknown as ToolsLike
+  const dispose = tools.restrict({ deny })
+  return { dispose: typeof dispose === 'function' ? dispose : () => {}, deny }
+}
+
+/**
+ * 装进插件：为每个 live agent 对账 restrict。来源有两条，缺一不可：
+ * - 启动时从 ctx.agents.list() **先 seed 既有 agents**（rc.5 重启后 resume 的旧会话
+ *   早已存在，不会再发 agent/created；旧实现只等事件，导致恢复会话完全不隐藏）；
+ * - 之后监听 agent/created / agent/disposed / tools/change 增量维护。
  *
- * 注意（DSH 0.3.0）：`tools.restrict()` 走 `ScopedLayers.effect()`，**施加与撤销都会同步 emit
- * `tools/change`**（dsh-scope `effect()` 的 onChange）。若在 `tools/change` 监听里无条件重建
- * scope + restrict，就会自触发成无限循环：每轮 `createScope` 新建一个 scope fiber，fiber 永远
- * 堆积，且每次 `internal/plugin` / `internal/status` 都触发 experimental-inspector 全量快照
- * → 内存线性飙升、CPU 打满、界面卡死（实测 3 分钟 11 万+ scope fiber / 3GB+ 堆）。
- *
- * 因此这里用两道闸：
- *  1. **幂等**：先用临时 scope key 读「当前应 deny 的名单」，与上次已施加的名单逐项相同就跳过，
- *     不重建 scope、不调用 restrict（自己 restrict 产生的 change 回来时命中这条直接返回）；
- *  2. **排队重入**：施加/撤销期间同步到达的 `tools/change` 只记入队列，等当前这轮结束后再统一
- *     补算一次，避免递归与事件风暴。
+ * 自触发防护（32a08c2 事故）：tools.restrict() 走 ScopedLayers.effect，施加与撤销都会
+ * 同步 emit tools/change。旧版在监听里无条件 createScope+restrict，每轮新增 scope
+ * fiber，3 分钟 11 万+ fiber / GB 级内存。现在：
+ *   1. 幂等：nextDeny 永远从不含 agent 限制的根基线计算，与上次已施加名单相同即不动；
+ *   2. 排队：drain 期间的 tools/change 只入队，当前批结束后再统一对账；
+ *   3. 不新建 scope：disposer 就是官方 restrict 的返回值。
  */
 export function installAgentRestrictHide(ctx: Context, opts: AgentHideOptions): () => void {
   const entries = new Map<Agent, { dispose: () => void; deny: string[] }>()
@@ -81,13 +90,15 @@ export function installAgentRestrictHide(ctx: Context, opts: AgentHideOptions): 
     a.length === b.length && a.every((name, i) => name === b[i])
 
   const ensure = (agent: Agent): void => {
-    // 临时 key 只用于读取该 agent 视角下的全量工具（不创建 fiber、不触碰已施加的 restrict）。
     let nextDeny: string[]
-    try { nextDeny = computeAgentDeny(ctx, {}, opts, agent) } catch { return /* 读失败保持现状，等下一轮 */ }
+    try { nextDeny = computeAgentDeny(ctx, opts, agent) } catch { return /* 读失败保持现状，等下一轮 */ }
     const prev = entries.get(agent)
     if (prev !== undefined && sameDeny(prev.deny, nextDeny)) return
-    prev?.dispose()
-    entries.delete(agent)
+    if (prev !== undefined) {
+      entries.delete(agent)
+      try { prev.dispose() } catch { /* 旧限制撤销失败也继续尝试施加新名单 */ }
+    }
+    if (nextDeny.length === 0) return
     try { entries.set(agent, applyAgentHide(ctx, agent, opts)) } catch { /* 下一轮变化会重建 */ }
   }
 
@@ -120,15 +131,26 @@ export function installAgentRestrictHide(ctx: Context, opts: AgentHideOptions): 
   const offDisposed = ev.on('agent/disposed', (p) => {
     const a = (p as { agent: Agent }).agent
     agents.delete(a)
-    entries.get(a)?.dispose()
+    const prev = entries.get(a)
     entries.delete(a)
+    try { prev?.dispose() } catch { /* agent 已销毁，限制随作用域回收 */ }
   })
   const offTools = ev.on('tools/change', () => enqueue(null))
+
+  // 先装监听再 seed，闭合同步窗口；既有关联均已就绪（plugin inject agents）。
+  try {
+    const registry = ctx.agents as unknown as AgentsLike
+    for (const a of registry.list()) {
+      if (agents.has(a)) continue
+      agents.add(a)
+      enqueue(a)
+    }
+  } catch { /* 老宿主无 list：仅靠后续事件 */ }
+
   return () => {
     offCreated(); offDisposed(); offTools()
-    for (const e of entries.values()) e.dispose()
-    entries.clear()
-    agents.clear()
-    queue.length = 0
+    const owned = [...entries.values()]
+    entries.clear(); agents.clear(); queue.length = 0
+    for (const e of owned) { try { e.dispose() } catch { /* 忽略卸载期错误 */ } }
   }
 }
