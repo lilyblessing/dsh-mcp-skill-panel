@@ -38,7 +38,7 @@ import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
+import { interpolate, type Entry } from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Catalog, CatalogEntry } from './catalog'
 import { snapshotFromSchemas, serverOfMcp, loadCatalog, saveCatalog } from './catalog'
@@ -618,15 +618,27 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
 
     /** 已安装 MCP server 清单（preset standing ∪ host loader）：enabled=配置开关，open=真实常驻挂载态。 */
     installedInventory: () => {
-      const rows = new Map<string, { enabled: boolean }>()
-      for (const row of installedMcpRows()) rows.set(row.serverName, { enabled: row.open })
+      const rows = new Map<string, { enabled: boolean; nativeActive: boolean }>()
+      for (const row of installedMcpRows()) rows.set(row.serverName, { enabled: row.open, nativeActive: false })
       for (const entry of ctx.loader.entries()) {
         if (!isMcpEntry(entry)) continue
         if (String((entry.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
-        rows.set(serverNameOf(entry), { enabled: entry.disabled !== true })
+        const name = serverNameOf(entry)
+        // 启用态 loader 行由官方 mcp-client 直接跑，不在 phase2Mounted 里，但它是真实在跑的。
+        rows.set(name, { enabled: entry.disabled !== true, nativeActive: entry.disabled !== true })
       }
+      const runtimeStates = new Map<string, string>()
+      try {
+        const mgr = (phase2MountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; status?: { state?: unknown } }> } } | null)?.mcpManager
+        for (const view of mgr?.list?.() ?? []) {
+          if (typeof view?.name === 'string' && typeof view.status?.state === 'string') runtimeStates.set(view.name, view.status.state)
+        }
+      } catch { /* 状态面不可用：回退注册表 */ }
       return [...rows].map(([server, row]) => {
-        const mounted = phase2Mounted.has(server)
+        const state = runtimeStates.get(server)
+        const oursRunning = phase2Mounted.has(server)
+          && (state === undefined || state === 'connected' || state === 'connecting' || state === 'reconnecting')
+        const mounted = row.nativeActive || oursRunning
         return { server, open: mounted, enabled: row.enabled, mounted }
       })
     },
@@ -949,16 +961,35 @@ export function apply(ctx: Context, config: Config = {}): void {
        */
       const doMountAll = (mountCtx: Context, onError?: (name: string, error: unknown) => void): void => {
         const specs = new Map<string, Record<string, unknown>>()
-        for (const e of [...ctx.loader.entries(), ...standingMcpEntries()]) {
-          if (!isMcpEntry(e)) continue
-          // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
-          if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) continue
-          const managed = managedEntryFromConfig(mcpEntryConfig(e))
-          if (!managed) continue
-          const serverName = serverNameOf(e)
-          // loader 行优先于 standing 行；同名只取第一份，避免双挂。
-          if (!specs.has(serverName)) specs.set(serverName, managed)
+        const reportError = (name: string, error: unknown): void => {
+          if (onError) onError(name, error)
+          else ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
         }
+        const consider = (e: Entry): void => {
+          if (!isMcpEntry(e)) return
+          // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
+          if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) return
+          const serverName = serverNameOf(e)
+          if (specs.has(serverName)) return
+          // 关键：registry 树里 disabled 行的 config 保留原始 !!js 包装（如 exa.headers.Authorization、
+          // mimo-image.env.MIMO_API_KEY 是 {__jsExpr} 而非 string）。官方 mcpManager 的 schema 只收
+          // 已求值字符串；整份交给 loader 的 interpolate（递归求值）再走白名单映射，否则这两类行
+          // register 会在校验阶段被拒绝且旧实现静默吞掉。求值失败按 server 记录，不阻断其它行。
+          let evaluated: unknown
+          try { evaluated = interpolate(e.ctx, mcpEntryConfig(e)) } catch (error) { reportError(serverName, new Error(`config expression: ${messageOf(error)}`)); return }
+          const managed = managedEntryFromConfig(evaluated)
+          if (!managed) return
+          // loader 行优先于 standing 行；同名只取第一份，避免双挂。
+          specs.set(serverName, managed)
+        }
+        // 仍处于启用态、由官方 loader 自己启动的 mcp-client（当前仅 host 行 mcp-sandboxie）已经在跑：
+        // 其工具已注册到全局；再 register 同名只会得到 "already in use by another mcp-client"
+        // 并生成一条 failed 状态。只接管 disabled 的配置载体行，以及 registry 的 preset 行。
+        for (const e of ctx.loader.entries()) {
+          if (isMcpEntry(e) && e.disabled !== true) continue
+          consider(e)
+        }
+        for (const e of standingMcpEntries()) consider(e)
         if (specs.size === 0) return
         const managedByOther = new Set<string>()
         try {

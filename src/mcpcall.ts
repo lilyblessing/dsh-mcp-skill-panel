@@ -1357,7 +1357,7 @@ function registerMcpSearchTool(
           count: hits.length,
           limit: topK,
           hits,
-          hint: `命中后在 run_code 程序内直调：await tools["mcp__${server}__<命中裸名>"]({...})；不确定名字就换关键词再搜（中文连写请用空格分词）。若该 server 尚未启用，请用户在面板打开，或经 ${MCP_CALL_TOOL} 临时拉起。`,
+          hint: `命中后调用 ${MCP_CALL_TOOL}：{ server: "${server}", tool: "<命中工具的裸名>", arguments: {...} }（由中间层直派，不要等待或寻找 run_code 的 mcp__* 直接绑定；语义甲下它对模型隐藏）。不确定名字就换关键词再搜（中文连写请用空格分词）。`,
         })
       }
 
@@ -1518,7 +1518,7 @@ function registerMcpCallTool(ctx: Context, controller: McpCallController): () =>
             } catch {
               // 跨 server 全名等 normalize 会 throw 的情形：保留原值，提示文案不因此中断。
             }
-            return `MCP 调用异常：中间层包装 dsh_mcp_call 在 PTC 模式下不可直调。请在 run_code 程序内直调 binding：await tools["mcp__${args.server}__${bare}"]({...})；工具发现用 await tools.dsh_mcp_search({...})`
+            return `MCP 调用异常：${MCP_CALL_TOOL} 是语义甲唯一调用入口，模型看不到 mcp__* 原生绑定。请直接在 run_code 程序内 await tools.${MCP_CALL_TOOL}({ server: "${args.server}", tool: "${bare}", arguments: {...} })；工具发现用 await tools.${MCP_SEARCH_TOOL}({...})`
           }
           return `MCP 调用异常：${text}`
         })

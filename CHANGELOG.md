@@ -9,6 +9,8 @@
 - 📦 **mount-all 真正覆盖 preset 行**：旧实现只 setTimeout(0) 跑一次，web 启动时 preset registry 尚未挂完 → 只见 host 行。改为幂等 reconcile + 有限退避重试（约 21s）+ agent/created 唤醒；pending 去重、生命周期 epoch 防迟到挂载复活，失败逐 server 告警不再静默。顺带补上 `phase2MountCtx` 从未赋值导致 idleUnload 后无法重挂的缺口。
 - 📸 **catalog 采集不再被 restrict 采空**：`snapshotEnabled` 改用无作用域全局根 ∪ 各 preset generation 根的未受限视图并集，按真实 `mcp__<server>__` schema 反推 server 写快照（不再依赖行是否 disabled / 行枚举齐全）；按需挂载成功后由 tools/change + requestSnapshot 自动补采。preset 行尚未枚举时禁止 prune，避免早期 host 单行把其余 last-good 删光。
 - 🧾 **摘要与实况同口径**：`[开]/[关]` 改为真实常驻挂载态；摘要/表头按本次 `exec.agent` 的实际 gate 输出，未启用隐藏的模型不再被宣称全部隐藏；hideAll 生效时才说全部经检索调用。
+- 🔌 **实机二轮发现并修复：`!!js` 配置求值**。registry 树里 disabled 行的 `headers.Authorization` / `env.MIMO_API_KEY` 等仍是 `{__jsExpr}` 包装，旧映射把对象直接交给官方 mcpManager schema，exa / mimo-image 注册被拒且日志只有一次警告。现在先用 loader 官方 `interpolate(e.ctx, config)` 递归求值，再按白名单映射；只接管 disabled 配置载体与 preset 行，已由官方 loader 直接运行的 host 行（sandboxie）不再重复 register。
+- 💬 **模型调用提示对齐语义甲**：`dsh_mcp_search` 命中后的 hint 不再教模型 `await tools["mcp__…"]` 直调（该绑定已被隐藏），统一指向 `dsh_mcp_call`；`[开]/[关]` 按 mcpManager 真实状态（含 native host 行）判定，不再把注册成功但连接失败的 instance 说成在跑。
 
 ## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
 
