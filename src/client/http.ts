@@ -20,3 +20,20 @@ export async function fetchPanelToken(): Promise<string | null> {
     return null
   }
 }
+
+/**
+ * 面板写令牌的**整页共享**缓存（F5：合并原先 views 根组件、views 模块工具面、add-skill 弹窗
+ * 三套各自缓存的 Promise —— 旧实现每次打开面板/弹窗首次提交各发一次 GET /token）。
+ * 令牌是进程级随机值且不变；只有非空 token 长期保留，失败/缺 token 清掉缓存以便下次重试。
+ */
+let panelTokenCache: Promise<string | null> | null = null
+export function getPanelToken(): Promise<string | null> {
+  if (!panelTokenCache) {
+    const pending = fetchPanelToken()
+    panelTokenCache = pending
+    void pending.then((token) => {
+      if (token === null && panelTokenCache === pending) panelTokenCache = null
+    })
+  }
+  return panelTokenCache
+}

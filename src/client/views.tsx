@@ -8,7 +8,7 @@ import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
 import { messageOf } from '../util'
-import { fetchPanelToken, tokenHeaders } from './http'
+import { getPanelToken, tokenHeaders } from './http'
 import { PANEL_CSS } from './theme'
 
 interface Props {
@@ -480,26 +480,13 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       .catch(() => { /* 默认 immediate，静默回退 */ })
   }, [])
 
-  // 进程级 token：所有 POST 前取一次并缓存（服务端随机令牌，阻断跨源/DNS-rebinding
-  // 对本地控制端点的盲写）。tokenPromise 缓存 Promise，无需重复请求。
-  const tokenPromise = React.useRef<Promise<string | null> | null>(null)
-  const ensureToken = useCallback(() => {
-    if (!tokenPromise.current) {
-      const pending = fetchPanelToken()
-      tokenPromise.current = pending
-      // 负结果不入缓存：成功令牌进程内常驻；瞬时失败/缺 token 只影响本次调用，下次重试。
-      void pending.then((token) => {
-        if (token === null && tokenPromise.current === pending) tokenPromise.current = null
-      })
-    }
-    return tokenPromise.current
-  }, [])
-
+  // 进程级 token（服务端随机令牌，阻断跨源/DNS-rebinding 对本地控制端点的盲写）：
+  // F5 起全部调用面共用 http.ts 的 getPanelToken 整页缓存，不再在本组件另存一份。
   const post = useCallback(
     async (path: string, payload: Record<string, unknown>, key: string, onOk: () => void) => {
       setBusy((prev) => ({ ...prev, [key]: true }))
       setError(null)
-      const token = await ensureToken()
+      const token = await getPanelToken()
       const headers = tokenHeaders(token)
       fetch(path, {
         method: 'POST',
@@ -518,7 +505,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
         })
         .finally(() => setBusy((prev) => ({ ...prev, [key]: false })))
     },
-    [t, loadMcp, loadSkills, ensureToken, currentSession],
+    [t, loadMcp, loadSkills, currentSession],
   )
 
   // 卸载清理：只清提示定时器。空依赖：只在真正卸载时清理一次，切换会话/语言不再提前
@@ -976,23 +963,9 @@ function RouteOverridesCard(props: {
   )
 }
 
-/** 进程级随机令牌的模块级缓存（工具级禁用端点用；令牌全程不变，复用免重复请求）。 */
-let toolTokenPromise: Promise<string | null> | null = null
-function ensureToolToken(): Promise<string | null> {
-  if (!toolTokenPromise) {
-    const pending = fetchPanelToken()
-    toolTokenPromise = pending
-    // 同上：null 不入缓存，避免一次瞬时失败后工具开关/行配置全部 401。
-    void pending.then((token) => {
-      if (token === null && toolTokenPromise === pending) toolTokenPromise = null
-    })
-  }
-  return toolTokenPromise
-}
-
 /** 带令牌的写端点 POST（工具预算等面板配置共用；无 x-panel-token 会被 401）。 */
 async function panelPost<T extends { ok: boolean; error?: string }>(path: string, body: unknown): Promise<T> {
-  const token = await ensureToolToken()
+  const token = await getPanelToken()
   const headers = tokenHeaders(token)
   const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
   const parsed = (await res.json()) as T
@@ -1170,7 +1143,7 @@ function McpPanel(props: {
     setToolBusy((prev) => ({ ...prev, [key]: true }))
     setToolErr(null)
     // 复用模块级 token 缓存（进程级随机令牌不变；避免每次点击多一次往返）
-    const token = await ensureToolToken()
+    const token = await getPanelToken()
     const headers = tokenHeaders(token)
     fetch('/api/mcp-skill-panel/mcp/toolToggle', {
       method: 'POST',
@@ -1388,7 +1361,7 @@ function RowConfigModal(props: {
   // F-obs6：GET 成功前不可保存 —— 加载失败时表单字段还停在默认空值，保存会把空配置回写。
   const [loaded, setLoaded] = useState(false)
 
-  const authHeaders = useCallback(async (): Promise<Record<string, string>> => tokenHeaders(await ensureToolToken()), [])
+  const authHeaders = useCallback(async (): Promise<Record<string, string>> => tokenHeaders(await getPanelToken()), [])
 
   const applyConfig = useCallback((config: Record<string, unknown>) => {
     const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v))

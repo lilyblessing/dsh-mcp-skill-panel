@@ -6,3 +6,4 @@ export declare function tokenHeaders(token: string | null): Record<string, strin
  * 瞬时失败会变成页面生命周期内的永久负缓存（后续 POST 永远不带令牌 → 全 401）。
  */
 export declare function fetchPanelToken(): Promise<string | null>;
+export declare function getPanelToken(): Promise<string | null>;

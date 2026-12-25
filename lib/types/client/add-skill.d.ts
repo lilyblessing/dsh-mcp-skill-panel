@@ -3,7 +3,7 @@
  * 顶部上传区接受单个 SKILL.md / .md 文件 —— 原生解析 frontmatter 预填三栏
  * （零依赖，FileReader.text + 逐行 key: value，不解析 zip）。
  * 指令栏自适应高度：随内容增长，超过上限出滚动条。
- * 全部逻辑（token / 解析 / 提交）在本组件内部，views.tsx 只挂按钮与弹窗。
+ * 解析/提交在本组件内部；写令牌取自 http.ts 的整页共享缓存（F5），views.tsx 只挂按钮与弹窗。
  */
 import React from 'react';
 interface Props {

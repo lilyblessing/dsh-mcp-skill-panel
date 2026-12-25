@@ -3,11 +3,11 @@
  * 顶部上传区接受单个 SKILL.md / .md 文件 —— 原生解析 frontmatter 预填三栏
  * （零依赖，FileReader.text + 逐行 key: value，不解析 zip）。
  * 指令栏自适应高度：随内容增长，超过上限出滚动条。
- * 全部逻辑（token / 解析 / 提交）在本组件内部，views.tsx 只挂按钮与弹窗。
+ * 解析/提交在本组件内部；写令牌取自 http.ts 的整页共享缓存（F5），views.tsx 只挂按钮与弹窗。
  */
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { messageOf } from '../util'
-import { fetchPanelToken, tokenHeaders } from './http'
+import { getPanelToken, tokenHeaders } from './http'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -197,15 +197,6 @@ const C = {
     borderRadius: 6,
     padding: '8px 10px',
   },
-  success: {
-    fontSize: 12,
-    color: 'var(--dsw-alias-label-primary)',
-    background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-    borderLeft: '3px solid var(--dsw-alias-state-success-primary)',
-    borderRadius: 6,
-    padding: '8px 10px',
-    wordBreak: 'break-all' as const,
-  },
   footer: {
     display: 'flex',
     justifyContent: 'flex-end',
@@ -237,24 +228,11 @@ export function AddSkillModal(props: Props): React.ReactElement {
   const [body, setBody] = useState('')
   const [target, setTarget] = useState<'global' | 'project'>('global')
   const [drag, setDrag] = useState(false)
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  // F-obs5：提交成功即关闭弹窗，弹窗内只展示失败原因（旧 result.ok 恒 false，success 分支与样式不可达）。
+  const [result, setResult] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const bodyRef = useRef<HTMLTextAreaElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
-
-  // 进程级 token：POST 前取一次并缓存（服务端随机令牌，阻断跨源盲写）
-  const tokenPromise = useRef<Promise<string | null> | null>(null)
-  const ensureToken = useCallback(() => {
-    if (!tokenPromise.current) {
-      const pending = fetchPanelToken()
-      tokenPromise.current = pending
-      // 负结果不入缓存：瞬时失败/缺 token 时清掉本次缓存，下一次提交可重试。
-      void pending.then((token) => {
-        if (token === null && tokenPromise.current === pending) tokenPromise.current = null
-      })
-    }
-    return tokenPromise.current
-  }, [])
 
   /** 指令栏自适应高度：内容增长撑开，超过 maxHeight 后内部滚动（出现滚动条）。 */
   const autoResize = useCallback(() => {
@@ -287,7 +265,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           setResult(null)
         })
         .catch((error: unknown) => {
-          setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
+          setResult(t('ri.addSkillError', { error: messageOf(error) }))
         })
     },
     [t],
@@ -300,7 +278,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
     setBusy(true)
     setResult(null)
     try {
-      const token = await ensureToken()
+      const token = await getPanelToken()
       const headers = tokenHeaders(token)
       const res = await fetch('/api/mcp-skill-panel/skill/add', {
         method: 'POST',
@@ -314,11 +292,11 @@ export function AddSkillModal(props: Props): React.ReactElement {
       onClose()
     } catch (error) {
       // 失败：留在弹窗内展示原因（服务端错误、名字冲突、目标不可写等）
-      setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
+      setResult(t('ri.addSkillError', { error: messageOf(error) }))
     } finally {
       setBusy(false)
     }
-  }, [nameValid, name, description, body, target, workspace, ensureToken, t, onAdded, onClose])
+  }, [nameValid, name, description, body, target, workspace, t, onAdded, onClose])
 
   return (
     <div style={C.overlay} role="dialog" aria-modal="true" onClick={onClose}>
@@ -424,7 +402,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           )}
         </div>
 
-        {result && <div style={result.ok ? C.success : C.error}>{result.text}</div>}
+        {result && <div style={C.error}>{result}</div>}
 
         <div style={C.footer}>
           <button type="button" style={C.action} disabled={busy} onClick={onClose}>
