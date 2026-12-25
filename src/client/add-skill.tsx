@@ -290,7 +290,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
         })
     },
-    [autoResize, t],
+    [t],
   )
 
   const nameValid = isValidSkillNameClient(name)

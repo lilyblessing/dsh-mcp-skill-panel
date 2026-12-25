@@ -236,6 +236,42 @@ check('⑬d setRowFlag(true) 翻转行级 false 并保留嵌套 disabled 键', s
   '',
 ].join('\n'))
 
+// ⑭ E-obs1 审查 WARN：4 空格子键行按实际缩进识别/翻转/删除，不在 2 空格处再插一个混排
+const fourSpace = [
+  '- id: mcp-b',
+  '    disabled: false',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n')
+check('⑭a rowDisabledState 识别 4 空格行级 false', rowDisabledState(fourSpace, 'mcp-b'), false)
+check('⑭b setRowFlag(true) 翻转 4 空格行级标记且不动 8 空格嵌套键', setRowFlag(fourSpace, 'mcp-b', 'disabled', true), [
+  '- id: mcp-b',
+  '    disabled: true',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n'))
+check('⑭c setRowFlag(false) 删除 4 空格行级标记并保留嵌套键', setRowFlag(fourSpace, 'mcp-b', 'disabled', false), [
+  '- id: mcp-b',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n'))
+const fourNoFlag = [
+  '- id: mcp-c',
+  '    config:',
+  '      serverName: c',
+  '',
+].join('\n')
+check('⑭d 4 空格子键且无标记：setRowFlag(true) 插在 4 空格处', setRowFlag(fourNoFlag, 'mcp-c', 'disabled', true), [
+  '- id: mcp-c',
+  '    disabled: true',
+  '    config:',
+  '      serverName: c',
+  '',
+].join('\n'))
+
 if (failed > 0) {
   console.error(`\nrowconfig selftest FAILED: ${failed} check(s)`)
   process.exit(1)

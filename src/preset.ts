@@ -49,6 +49,22 @@ function indentOf(line: string): number {
 }
 
 /**
+ * 取某行块的**直接子键缩进**：块内首个非空子行的缩进（大于行本身缩进时）。
+ * 标准预设为 rowIndent+2；也兼容合法的 4 空格子键写法（E-obs1 审查 WARN：固定 +2
+ * 会把 4 空格子键上的 disabled 当不存在，再在 2 空格处插一个 → 混排非法 YAML）。
+ */
+function childIndentOf(lines: readonly string[], idx: number, end: number): number {
+  const rowIndent = indentOf(lines[idx])
+  for (let i = idx + 1; i < end; i += 1) {
+    const line = lines[i]
+    if (line.trim().length === 0) continue
+    const indent = indentOf(line)
+    return indent > rowIndent ? indent : rowIndent + 2
+  }
+  return rowIndent + 2
+}
+
+/**
  * 在组合文件中对 `- id: <rowId>` 行做 `  <key>: <value>` 标记的插入/移除。
  * 逐行文本编辑，保留注释与 !!js 表达式原样（loader 的 yaml.dump 会丢注释，故不用）。
  *
@@ -62,10 +78,9 @@ export function setRowFlag(text: string, rowId: string, key: string, value: bool
   const lines = text.split(/\r?\n/)
   const { idx, end } = requireRow(lines, rowId)
   const block = lines.slice(idx, end)
-  // E-obs1：只认该行 `- id:` 的直接子键缩进（rowIndent+2）。旧实现用 ^\s* 泛匹配，
+  // E-obs1：只认该行 `- id:` 的直接子键缩进（按块内实际子键缩进推导）。旧实现用 ^\s* 泛匹配，
   // config: 下嵌套的同名键（如 `    disabled: true`）会被误当行级标记删除/翻转。
-  const rowIndent = indentOf(lines[idx])
-  const childIndent = rowIndent + 2
+  const childIndent = childIndentOf(lines, idx, end)
   const pad = ' '.repeat(childIndent)
   const flagRe = new RegExp(`^\\s{${childIndent}}${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
   const flagAt = block.findIndex((line) => flagRe.test(line))
@@ -374,7 +389,7 @@ export function rowDisabledState(text: string, rowId: string): boolean | null {
   if (!located) return null
   const block = lines.slice(located.idx, located.end)
   // E-obs1：与 setRowFlag 同口径，只认行级直接子键缩进，config 下嵌套的 disabled 不算行级标记。
-  const childIndent = indentOf(lines[located.idx]) + 2
+  const childIndent = childIndentOf(lines, located.idx, located.end)
   const flagRe = new RegExp(`^\\s{${childIndent}}disabled:\\s*(true|false)\\s*$`)
   const flagLine = block.find((line) => flagRe.test(line))
   if (!flagLine) return null
