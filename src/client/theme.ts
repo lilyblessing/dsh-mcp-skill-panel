@@ -1,5 +1,3 @@
-export const NS = 'runtime-inventory'
-
 /** 面板专用样式：只用宿主主题变量，明暗主题由宿主切换时自动跟随。 */
 export const PANEL_CSS = `
 .ri-shell {

@@ -27,58 +27,6 @@ interface Props {
 }
 
 const C = {
-  page: {
-    display: 'flex',
-    flexDirection: 'column' as const,
-    gap: '12px',
-    maxWidth: '760px',
-    padding: '4px 2px',
-  },
-  header: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '8px',
-  },
-  title: {
-    margin: 0,
-    fontSize: 18,
-    fontWeight: 600,
-    color: 'var(--dsw-alias-label-primary)',
-  },
-  meta: {
-    margin: '2px 0 0',
-    fontSize: 12,
-    color: 'var(--dsw-alias-label-tertiary)',
-  },
-  refresh: {
-    font: 'inherit',
-    cursor: 'pointer',
-    border: '1px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-1)',
-    color: 'var(--dsw-alias-label-secondary)',
-    borderRadius: 6,
-    padding: '5px 12px',
-    fontSize: 12,
-  },
-  tabs: {
-    display: 'flex',
-    gap: '18px',
-    borderBottom: '1px solid var(--dsw-alias-border-l2)',
-    alignItems: 'flex-end',
-  },
-  tab: (active: boolean): React.CSSProperties => ({
-    font: 'inherit',
-    cursor: 'pointer',
-    background: 'transparent',
-    border: 0,
-    padding: '7px 1px 9px',
-    fontSize: 13,
-    lineHeight: '20px',
-    color: active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-tertiary)',
-    borderBottom: active ? '2px solid var(--dsw-alias-label-primary)' : '2px solid transparent',
-    marginBottom: -1,
-  }),
   stats: {
     display: 'flex',
     gap: '8px',
@@ -184,40 +132,6 @@ const C = {
     padding: '16px 0',
     textAlign: 'center' as const,
   },
-  // P0 提示：会话中途开关致 Prompt Cache 失效的警示条（severe 时叠加 warnSevere 加深）。
-  // 文字用 label-primary（主题文字前景），背景为语义色淡染 + 左侧语义色竖条——
-  // 避免 primary/secondary 令牌同色系导致"同色不可读"（2026-08-20 实测踩坑）。
-  warn: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: '8px',
-    fontSize: 12,
-    lineHeight: '18px',
-    color: 'var(--dsw-alias-label-primary)',
-    background: 'color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent)',
-    borderLeft: '3px solid var(--dsw-alias-state-warn-primary)',
-    borderRadius: 6,
-    padding: '8px 10px',
-  },
-  warnSevere: {
-    color: 'var(--dsw-alias-label-primary)',
-    background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 24%, transparent)',
-    borderLeft: '3px solid var(--dsw-alias-state-error-primary)',
-    fontWeight: 600,
-  } as React.CSSProperties,
-  warnDismiss: {
-    font: 'inherit',
-    cursor: 'pointer',
-    border: 0,
-    background: 'transparent',
-    color: 'inherit',
-    opacity: 0.85,
-    padding: '2px 6px',
-    borderRadius: 4,
-    fontSize: 12,
-    whiteSpace: 'nowrap' as const,
-  },
   // 工具级控制：折叠开关 / 工具行 / 工具禁用开关
   toolToggleBtn: {
     font: 'inherit',
@@ -311,18 +225,6 @@ const C = {
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap' as const,
   },
-  toolSwitch: (disabled: boolean): React.CSSProperties => ({
-    font: 'inherit',
-    cursor: 'pointer',
-    border: 0,
-    borderRadius: 5,
-    padding: '2px 10px',
-    fontSize: 11,
-    flex: '0 0 auto',
-    color: 'var(--dsw-alias-label-inverse, #fff)',
-    background: disabled ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)',
-    whiteSpace: 'nowrap' as const,
-  }),
   // 0.6.0 工具预算卡（设置/清除按钮与输入槽，风格与既有 cfgInput 一致）
   budgetInput: {
     font: 'inherit',
@@ -356,30 +258,6 @@ const C = {
     flexWrap: 'wrap' as const,
     marginTop: 6,
   },
-  toolFilterInput: {
-    font: 'inherit',
-    fontSize: 12,
-    flex: '1 1 160px',
-    minWidth: 120,
-    padding: '3px 8px',
-    borderRadius: 5,
-    border: '1px solid var(--dsw-alias-border-l2)',
-    // 与 cfgInput 同款：输入槽用文字色淡染（主题自适应），不用未定义的 fill-l1。
-    background: 'color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent)',
-    color: 'var(--dsw-alias-label-primary)',
-  },
-  bulkBtn: (busy: boolean): React.CSSProperties => ({
-    font: 'inherit',
-    cursor: busy ? 'default' : 'pointer',
-    opacity: busy ? 0.55 : 1,
-    border: '1px solid var(--dsw-alias-border-l2)',
-    background: 'var(--dsw-alias-bg-layer-1)',
-    color: 'var(--dsw-alias-label-secondary)',
-    borderRadius: 5,
-    padding: '3px 10px',
-    fontSize: 11,
-    whiteSpace: 'nowrap' as const,
-  }),
   // 分段控件（中间层隐藏范围 / 按模型覆盖三态共用）：选中态用主题自带的
   // ghost-active 令牌，不学 PR 原稿的 color-mix + info 系令牌（那一族宿主未定义，属 C 段）。
   routeRow: {
@@ -434,16 +312,6 @@ const C = {
     fontSize: 11,
     color: 'var(--dsw-alias-label-tertiary)',
   },
-  // 批量动作结果回执（changed / ignoredToolNames）
-  toolNote: {
-    margin: 0,
-    fontSize: 11,
-    color: 'var(--dsw-alias-label-secondary)',
-  },
-}
-
-function formatK(n: number): string {
-  return n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') : String(n)
 }
 
 // P0 警示条自动消失时长（ms）。
