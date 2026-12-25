@@ -94,10 +94,15 @@ function tokenEstimate(parameters: unknown): number {
 }
 
 /** 写时清理过期条目（P2-8）：分域缓存 / 聚合 / 已确认 skill 的 Map 长期运行不膨胀。 */
-export function pruneExpired<T>(map: Map<T, { at: number }>, now: number): void {
+function pruneByTtl<T>(map: Map<T, { at: number }>, now: number, ttlMs: number): void {
   for (const [key, entry] of map) {
-    if (now - entry.at >= DOMAIN_TTL_MS) map.delete(key)
+    if (now - entry.at >= ttlMs) map.delete(key)
   }
+}
+
+/** 写时清理过期条目（P2-8）：分域缓存 / 聚合 / 已确认 skill 的 Map 长期运行不膨胀。 */
+export function pruneExpired<T>(map: Map<T, { at: number }>, now: number): void {
+  pruneByTtl(map, now, DOMAIN_TTL_MS)
 }
 
 /**
@@ -115,9 +120,7 @@ export function getSchemasView(
   const now = Date.now()
   // 轻量清理：删除超过 max(ttlMs, DOMAIN_TTL_MS) 的旧条目（防驻留）
   const maxTtl = Math.max(ttlMs, DOMAIN_TTL_MS)
-  for (const [k, entry] of caches.schemasCache) {
-    if (now - entry.at >= maxTtl) caches.schemasCache.delete(k)
-  }
+  pruneByTtl(caches.schemasCache, now, maxTtl)
   const hit = caches.schemasCache.get(key)
   if (hit && now - hit.at < ttlMs) return hit.schemas
   const schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> = scopeKey
@@ -317,6 +320,27 @@ function getMcpAggregate(
   return value
 }
 
+/** catalog 快照兜底的工具列表（schemas 视图缺失该 server 时用）。 */
+function catalogToolList(catalogInfo: CatalogServer): Array<{ name: string; description: string; tokens: number }> {
+  return catalogInfo.tools.map((tool) => ({
+    name: String(tool.name ?? ''),
+    description: String(tool.description ?? ''),
+    tokens: tokenEstimate(tool.parameters),
+  }))
+}
+
+/** runtime 三字段的条件投影（undefined 不输出键；toolCount=0/空串 lastError 仍保留）。 */
+function runtimeFields(
+  runtime: { state: string; toolCount?: number; lastError?: string } | undefined,
+): Partial<Pick<McpRow, 'runtimeState' | 'runtimeToolCount' | 'runtimeError'>> {
+  if (runtime === undefined) return {}
+  const fields: Partial<Pick<McpRow, 'runtimeState' | 'runtimeToolCount' | 'runtimeError'>> = {
+    runtimeState: runtime.state,
+  }
+  if (runtime.toolCount !== undefined) fields.runtimeToolCount = runtime.toolCount
+  if (runtime.lastError !== undefined) fields.runtimeError = runtime.lastError
+  return fields
+}
 /** 停用态 token 估算缓存（P2-6）：fetchedAt 不变则复用，避免每次面板请求
  * 对停用 server（如 cheatengine 173 工具）全量 JSON.stringify。 */
 function catalogTokens(runtime: CatalogRuntime, serverName: string, info: CatalogServer | undefined): number {
@@ -474,11 +498,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         // 兜底：schemas 视图缺失该 server（scope 解析异常等）时用 catalog 快照
         // 构建工具列表（CatalogEntry.name 是全名 mcp__<server>__<tool>，
         // 与聚合产物和禁用表完全同构）。保证工具级禁用 UI 始终可用。
-        toolList = catalogInfo.tools.map((tool) => ({
-          name: String(tool.name ?? ''),
-          description: String(tool.description ?? ''),
-          tokens: tokenEstimate(tool.parameters),
-        }))
+        toolList = catalogToolList(catalogInfo)
       }
       const effective = effectiveOf(toolList, toolDisabled, displayTools, displayTokens)
       const aiOwned = deps.catalogRuntime.autoManage && (deps.controller?.isAiEnabled(serverName) ?? false)
@@ -488,7 +508,7 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         rowId: entry.options.id,
         serverName,
         transport: transportRaw ? String(transportRaw) : null,
-        ...(runtime === undefined ? {} : { runtimeState: runtime.state, ...(runtime.toolCount === undefined ? {} : { runtimeToolCount: runtime.toolCount }), ...(runtime.lastError === undefined ? {} : { runtimeError: runtime.lastError }) }),
+        ...runtimeFields(runtime),
         disabled,
         running,
         tools: displayTools,
@@ -511,7 +531,6 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
         source: gatewayServerOfEntryId(entry.id) !== null ? 'gateway' : isOfficialManagerServerEntry(entry) ? 'manager-row' : 'live',
       })
     }
-    mcp.sort((a, b) => a.serverName.localeCompare(b.serverName))
   } catch (error) {
     errors.push(`loader.entries: ${messageOf(error)}`)
   }
@@ -530,76 +549,69 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
     // 当前会话 preset：缺 sessionId 时 roots[0]/list[0]（与 resolveAgent 同规则）
     const presetId = agent ? (ctx.agentPresets.composedPreset(agent.ctx) ?? null) : null
     if (presetId) {
-      try {
-        const { rows: presetRows } = await listPresetMcpRows(ctx, presetId)
-        // 去重：loader 已有同 serverName 行（网关/官方/项目）时跳过 preset 快照。
-        const liveServers = new Set(mcp.map((row) => row.serverName))
-        for (const pr of presetRows) {
-          if (liveServers.has(pr.serverName)) continue
-          const projectWorkspace = projectServerOwner(pr.serverName)
-          const runtime = runtimeByName[pr.serverName]
-          const agg = byServer.get(pr.serverName)
-          const liveTools = agg?.tools ?? 0
-          // 0.1.7：state.mcp 的第一级键 = 预设声明行的 Loader 行 id（不再是预设文件路径）。
-          // 声明行反查不到（'' 降级）时无 desired → pending 由内存队列决定。
-          const rowDesired =
-            pr.presetRowId.length === 0 ? undefined : state?.mcp?.[pr.presetRowId]?.[pr.rowId]?.desired
-          const pendingHit = pendingMcp.get(pr.entryId)
-          // 从未操作过的预设行：无 pending、无 desired → pending=false（首屏不挂徽标）；
-          // toggle 后（pendingHit 或 desired≠live）才挂 pending。
-          const pendingFlag = pendingHit ? pendingHit.disabled !== pr.disabled : rowDesired !== undefined ? rowDesired !== pr.disabled : false
-          const catalogInfo = deps.catalogRuntime.catalog[pr.serverName]
-          // 0.6.0 诚实上报：与 loader 路径同判据（启用+在跑却零注册 → failed + tools=0）
-          const disp = rowDisplay(pr.disabled, pr.running, liveTools, catalogInfo?.tools.length ?? 0)
-          const displayTools = disp.displayTools
-          const displayTokens =
-            liveTools > 0 ? (agg?.tokens ?? 0) : catalogTokens(deps.catalogRuntime, pr.serverName, catalogInfo)
-          const status: McpRow['status'] = disp.unregistered ? 'failed' : computeStatus(pr.disabled, pr.running, liveTools)
-          const toolDisabled = disabledToolsOf(pr.serverName, projectWorkspace)
-          let toolList = toolsByServer.get(pr.serverName)
-          if (!toolList && catalogInfo) {
-            toolList = catalogInfo.tools.map((tool) => ({
-              name: String(tool.name ?? ''),
-              description: String(tool.description ?? ''),
-              tokens: tokenEstimate(tool.parameters),
-            }))
-          }
-          const effective = effectiveOf(toolList, toolDisabled, displayTools, displayTokens)
-          const aiOwned = deps.catalogRuntime.autoManage && (deps.controller?.isAiEnabled(pr.serverName) ?? false)
-          const scope = modelVisibleScope(pr.disabled, aiOwned, hideAllActive)
-          mcp.push({
-            entryId: pr.entryId,
-            rowId: pr.rowId,
-            serverName: pr.serverName,
-            transport: pr.transport,
-            ...(runtime === undefined ? {} : { runtimeState: runtime.state, ...(runtime.toolCount === undefined ? {} : { runtimeToolCount: runtime.toolCount }), ...(runtime.lastError === undefined ? {} : { runtimeError: runtime.lastError }) }),
-            disabled: pr.disabled,
-            running: pr.running,
-            tools: displayTools,
-            tokens: displayTokens,
-            toolsEnabled: effective.toolsEnabled,
-            tokensEnabled: effective.tokensEnabled,
-            toolList: toolList?.map((tool) => ({ name: tool.name, description: tool.description, disabled: toolDisabled.has(tool.name) })) ?? null,
-            status,
-            unregistered: disp.unregistered,
-            modelVisible: scope === 'direct',
-            modelVisibleScope: scope,
-            // 0.6.0：与 loader 路径同判据（AI 临时启用可辨识）
-            aiOwned,
-            desired: rowDesired,
-            pending: pendingFlag,
-            workspace: projectWorkspace,
-            source: 'preset',
-            // BLOCK-2 修复（2026-09-09）：preset 快照行不再向 McpView 透出全量
-            // 挂载 config。config 含求值后的 secrets（exa/mimo Authorization、
-            // obsidian Bearer），而 /state 是无鉴权 GET（routes.ts:546），client
-            // views.tsx 零消费该字段；P4 网关走 host 侧 resolvePresetConfig
-            //（index.ts），根本不需要网络传输。
-          })
+      const { rows: presetRows } = await listPresetMcpRows(ctx, presetId)
+      // 去重：loader 已有同 serverName 行（网关/官方/项目）时跳过 preset 快照。
+      const liveServers = new Set(mcp.map((row) => row.serverName))
+      for (const pr of presetRows) {
+        if (liveServers.has(pr.serverName)) continue
+        const projectWorkspace = projectServerOwner(pr.serverName)
+        const runtime = runtimeByName[pr.serverName]
+        const agg = byServer.get(pr.serverName)
+        const liveTools = agg?.tools ?? 0
+        // 0.1.7：state.mcp 的第一级键 = 预设声明行的 Loader 行 id（不再是预设文件路径）。
+        // 声明行反查不到（'' 降级）时无 desired → pending 由内存队列决定。
+        const rowDesired =
+          pr.presetRowId.length === 0 ? undefined : state?.mcp?.[pr.presetRowId]?.[pr.rowId]?.desired
+        const pendingHit = pendingMcp.get(pr.entryId)
+        // 从未操作过的预设行：无 pending、无 desired → pending=false（首屏不挂徽标）；
+        // toggle 后（pendingHit 或 desired≠live）才挂 pending。
+        let pendingFlag = false
+        if (pendingHit) pendingFlag = pendingHit.disabled !== pr.disabled
+        else if (rowDesired !== undefined) pendingFlag = rowDesired !== pr.disabled
+        const catalogInfo = deps.catalogRuntime.catalog[pr.serverName]
+        // 0.6.0 诚实上报：与 loader 路径同判据（启用+在跑却零注册 → failed + tools=0）
+        const disp = rowDisplay(pr.disabled, pr.running, liveTools, catalogInfo?.tools.length ?? 0)
+        const displayTools = disp.displayTools
+        const displayTokens =
+          liveTools > 0 ? (agg?.tokens ?? 0) : catalogTokens(deps.catalogRuntime, pr.serverName, catalogInfo)
+        const status: McpRow['status'] = disp.unregistered ? 'failed' : computeStatus(pr.disabled, pr.running, liveTools)
+        const toolDisabled = disabledToolsOf(pr.serverName, projectWorkspace)
+        let toolList = toolsByServer.get(pr.serverName)
+        if (!toolList && catalogInfo) {
+          toolList = catalogToolList(catalogInfo)
         }
-        mcp.sort((a, b) => a.serverName.localeCompare(b.serverName))
-      } catch (error) {
-        errors.push(`preset-mcp: ${messageOf(error)}`)
+        const effective = effectiveOf(toolList, toolDisabled, displayTools, displayTokens)
+        const aiOwned = deps.catalogRuntime.autoManage && (deps.controller?.isAiEnabled(pr.serverName) ?? false)
+        const scope = modelVisibleScope(pr.disabled, aiOwned, hideAllActive)
+        mcp.push({
+          entryId: pr.entryId,
+          rowId: pr.rowId,
+          serverName: pr.serverName,
+          transport: pr.transport,
+          ...runtimeFields(runtime),
+          disabled: pr.disabled,
+          running: pr.running,
+          tools: displayTools,
+          tokens: displayTokens,
+          toolsEnabled: effective.toolsEnabled,
+          tokensEnabled: effective.tokensEnabled,
+          toolList: toolList?.map((tool) => ({ name: tool.name, description: tool.description, disabled: toolDisabled.has(tool.name) })) ?? null,
+          status,
+          unregistered: disp.unregistered,
+          modelVisible: scope === 'direct',
+          modelVisibleScope: scope,
+          // 0.6.0：与 loader 路径同判据（AI 临时启用可辨识）
+          aiOwned,
+          desired: rowDesired,
+          pending: pendingFlag,
+          workspace: projectWorkspace,
+          source: 'preset',
+          // BLOCK-2 修复（2026-09-09）：preset 快照行不再向 McpView 透出全量
+          // 挂载 config。config 含求值后的 secrets（exa/mimo Authorization、
+          // obsidian Bearer），而 /state 是无鉴权 GET（routes.ts:546），client
+          // views.tsx 零消费该字段；P4 网关走 host 侧 resolvePresetConfig
+          //（index.ts），根本不需要网络传输。
+        })
       }
     }
   } catch (error) {
@@ -622,28 +634,22 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
       const toolDisabled = disabledToolsOf(serverName, undefined)
       let toolList = toolsByServer.get(serverName)
       if (!toolList && catalogInfo) {
-        toolList = catalogInfo.tools.map((tool) => ({
-          name: String(tool.name ?? ''),
-          description: String(tool.description ?? ''),
-          tokens: tokenEstimate(tool.parameters),
-        }))
+        toolList = catalogToolList(catalogInfo)
       }
       const effective = effectiveOf(toolList, toolDisabled, displayTools, displayTokens)
-      const status: McpRow['status'] = rt.state === 'disabled' ? 'disabled'
-        : rt.state === 'failed' ? 'failed'
-        : connected ? (liveTools > 0 ? 'active' : 'idle')
-        : 'idle'
-      const scope: McpRow['modelVisibleScope'] = rt.state === 'disabled' || rt.state === 'failed'
-        ? 'hidden'
-        : hideAllActive ? 'via-middle-layer' : 'direct'
+      let status: McpRow['status'] = 'idle'
+      if (rt.state === 'disabled') status = 'disabled'
+      else if (rt.state === 'failed') status = 'failed'
+      else if (connected && liveTools > 0) status = 'active'
+      let scope: McpRow['modelVisibleScope']
+      if (rt.state === 'disabled' || rt.state === 'failed') scope = 'hidden'
+      else scope = hideAllActive ? 'via-middle-layer' : 'direct'
       mcp.push({
         entryId: 'manager:' + serverName,
         rowId: 'manager:' + serverName,
         serverName,
         transport: rt.transport ?? null,
-        runtimeState: rt.state,
-        ...(rt.toolCount === undefined ? {} : { runtimeToolCount: rt.toolCount }),
-        ...(rt.lastError === undefined ? {} : { runtimeError: rt.lastError }),
+        ...runtimeFields(rt),
         // 旧字段供兼容调用：不把官方持久 enabled=false / 清理失败当停用配置载体；新 UI 只看 runtime*。
         disabled: rt.state === 'disabled',
         running: connected,
