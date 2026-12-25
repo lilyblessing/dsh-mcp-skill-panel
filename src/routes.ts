@@ -774,6 +774,14 @@ function createConfigRoute(
         }
         const state = await readState()
         state.config ??= {}
+        // B-obs4：重挂只在中间层三元组**实际变化**时发生 —— applyAutoManage 会释放/重装
+        // 控制工具 → tools/change → 整段前缀缓存失效。旧判定只看字段是否出现：提交相同值
+        // （或会被忽略的非法值）也会无谓重挂。
+        const prevMaster = catalogRuntime.autoManage
+        const routeKeyOf = (table: Record<string, boolean>): string =>
+          JSON.stringify(Object.entries(table).sort(([a], [b]) => a.localeCompare(b)))
+        const prevRouteKey = routeKeyOf(catalogRuntime.autoManageByRoute)
+        const prevHides = catalogRuntime.middleLayerHides
         if (typeof parsed.autoManage === 'boolean') {
           state.config.autoManage = parsed.autoManage
         }
@@ -799,17 +807,15 @@ function createConfigRoute(
           state.config.toolBudget = Math.round(parsed.toolBudget)
         }
         await writeState(state)
-        // 只有中间层相关字段变化才重挂：applyAutoManage 会 dispose/register 控制工具，
-        // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层
-        // 无关，不能顺带让用户付一次 miss。
-        const middlewareTouched =
-          typeof parsed.autoManage === 'boolean' ||
-          parsed.routeOverride !== undefined ||
-          parsed.middleLayerHides !== undefined
-        if (middlewareTouched) {
-          // 总开关与覆盖表任一变化都要重算挂载（覆盖表出现 true 项时即便总开关关也要挂）
-          const master = typeof state.config.autoManage === 'boolean' ? state.config.autoManage : catalogRuntime.autoManage
-          catalogRuntime.applyAutoManage(master, stateAutoManageByRoute(state), stateMiddleLayerHides(state))
+        // 只有中间层实际生效值变化才重挂：applyAutoManage 会 dispose/register 控制工具，
+        // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层无关；
+        // 提交相同的 autoManage/覆盖表/隐藏范围或将被忽略的非法值，也不能顺带让用户付一次 miss。
+        // 总开关与覆盖表任一变化都要重算挂载（覆盖表出现 true 项时即便总开关关也要挂）。
+        const master = typeof state.config.autoManage === 'boolean' ? state.config.autoManage : catalogRuntime.autoManage
+        const byRoute = stateAutoManageByRoute(state)
+        const hides = stateMiddleLayerHides(state)
+        if (master !== prevMaster || routeKeyOf(byRoute) !== prevRouteKey || hides !== prevHides) {
+          catalogRuntime.applyAutoManage(master, byRoute, hides)
         }
         // 面板视图是 60s 缓存：不失效的话用户点了「设置」要等一轮轮询才看到变化
         // （工具预算同理，与中间层无关但同批失效）。
