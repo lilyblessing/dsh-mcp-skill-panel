@@ -654,6 +654,46 @@ function makePresetMcpRow(
   }
 }
 
+interface PresetInventoryRow {
+  entryId?: unknown
+  moduleName?: unknown
+  enabled?: unknown
+  fiberState?: unknown
+}
+
+interface PresetInventoryEntry {
+  id?: unknown
+  rows?: PresetInventoryRow[]
+}
+
+interface PresetRegistryLike {
+  compositionInventory(): Promise<unknown>
+  readDocument(id: string): Promise<unknown>
+}
+
+function presetRegistry(ctx: Context): PresetRegistryLike {
+  return ctx.agentPresets as unknown as PresetRegistryLike
+}
+
+function presetInventory(inventory: unknown): PresetInventoryEntry[] {
+  return Array.isArray(inventory) ? (inventory as PresetInventoryEntry[]) : []
+}
+
+function inventoryEntryId(row: PresetInventoryRow): string {
+  return String(row?.entryId ?? '')
+}
+
+function rowIdOf(entryId: string): string {
+  return entryId.split(':').pop() ?? entryId
+}
+
+/** inventory 行标志：enabled 仅 false 视为停用；fiberState 非 null/undefined 视为运行中。 */
+function rowFlags(row: PresetInventoryRow): { disabled: boolean; running: boolean } {
+  const disabled = row?.enabled === false
+  const fiberState = row?.fiberState
+  return { disabled, running: fiberState !== undefined && fiberState !== null }
+}
+
 /**
  * 列出某 preset 在 standing 组合中的全部 MCP 行。
  * inventory 给 entryId/enabled/fiberState，声明文本（readDocument）给 serverName/transport/超时。
@@ -664,15 +704,8 @@ export async function listPresetMcpRows(
 ): Promise<{ rows: PresetMcpRow[]; presetRowId: string }> {
   // 0.1.7：compositionInventory() 给行清单，readDocument().content 给声明文本（entry-list YAML）。
   // 二者都不再提供文件路径 —— 声明式预设没有独立文件（registry README.zh.md:46-48）。
-  const presets = ctx.agentPresets as unknown as {
-    compositionInventory(): Promise<unknown>
-    readDocument(id: string): Promise<unknown>
-  }
-  const inventory = (await presets.compositionInventory()) as Array<{
-    id?: unknown
-    rows?: Array<{ entryId?: unknown; moduleName?: unknown; enabled?: unknown; fiberState?: unknown }>
-  }>
-  const found = (Array.isArray(inventory) ? inventory : []).find((c) => String(c?.id ?? '') === presetId)
+  const presets = presetRegistry(ctx)
+  const found = presetInventory(await presets.compositionInventory()).find((c) => String(c?.id ?? '') === presetId)
   if (!found) throw new Error(`preset "${presetId}" not in compositionInventory`)
   const text = declarationTextOf(await presets.readDocument(presetId))
   if (!text) throw new Error(`preset "${presetId}" has no declaration text`)
@@ -681,14 +714,10 @@ export async function listPresetMcpRows(
   const rows: PresetMcpRow[] = []
   for (const r of found.rows ?? []) {
     if (String(r?.moduleName ?? '') !== '@deepseek-ai/dsh-mcp-client') continue
-    const entryId = String(r?.entryId ?? '')
+    const entryId = inventoryEntryId(r)
     if (!entryId) continue
-    const rowId = entryId.split(':').pop() ?? entryId
-    // inventory enabled 恒为 boolean|'conditional'（mcp 行 disabled 无 !!js）；非 false 保守按启用处理
-    const disabled = (r as { enabled?: unknown })?.enabled === false
-    // fiberState：inventory 只在 fiber 存在时带该键；判 running 用 != null（防 null/0 误判）
-    const fiberState = (r as { fiberState?: unknown })?.fiberState
-    const running = fiberState !== undefined && fiberState !== null
+    const rowId = rowIdOf(entryId)
+    const { disabled, running } = rowFlags(r)
     rows.push(makePresetMcpRow(entryId, rowId, parsed.get(rowId), disabled, running, presetRowId))
   }
   return { rows, presetRowId }
@@ -702,34 +731,26 @@ export async function findPresetRowByEntryId(
   ctx: Context,
   entryId: string,
 ): Promise<{ presetId: string; row: PresetMcpRow; presetRowId: string } | undefined> {
-  const presets = ctx.agentPresets as unknown as {
-    compositionInventory(): Promise<unknown>
-    readDocument(id: string): Promise<unknown>
-  }
-  const inventory = (await presets.compositionInventory()) as Array<{
-    id?: unknown
-    rows?: Array<{ entryId?: unknown; moduleName?: unknown; enabled?: unknown; fiberState?: unknown }>
-  }>
-  for (const c of Array.isArray(inventory) ? inventory : []) {
+  const presets = presetRegistry(ctx)
+  const inventory = presetInventory(await presets.compositionInventory())
+  for (const c of inventory) {
     const pid = String(c?.id ?? '')
     if (!pid) continue
     // entryId 形态容错：0.1.7 起 inventory 给相对 id（mcp-filesystem），而旧 state/pending
     // 可能仍存绝对 id（<owner id>:mcp-filesystem）—— 两种都能命中。
     const hit = (c.rows ?? []).find((r) => {
       if (String(r?.moduleName ?? '') !== '@deepseek-ai/dsh-mcp-client') return false
-      const inv = String(r?.entryId ?? '')
+      const inv = inventoryEntryId(r)
       return inv.length > 0 && (inv === entryId || entryId.endsWith(`:${inv}`))
     })
     if (!hit) continue
     const text = declarationTextOf(await presets.readDocument(pid))
     const parsed = parsePresetMcpText(text)
     // rowId 取 inventory 的相对 id（声明文本的键就是它），不取调用方传入的绝对 id
-    const invId = String(hit.entryId ?? '')
-    const rowId = invId.split(':').pop() ?? invId
+    const invId = inventoryEntryId(hit)
+    const rowId = rowIdOf(invId)
     if (rowId.length === 0) continue
-    const disabled = (hit as { enabled?: unknown })?.enabled === false
-    const hitFiber = (hit as { fiberState?: unknown })?.fiberState
-    const running = hitFiber !== undefined && hitFiber !== null
+    const { disabled, running } = rowFlags(hit)
     const presetRowId = presetDeclarationRowId(ctx, pid) ?? ''
     return {
       presetId: pid,

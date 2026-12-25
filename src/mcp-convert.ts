@@ -125,12 +125,7 @@ function parseServer(name: string, value: unknown, warnings: string[]): McpServe
   const toolCallTimeoutMs = typeof cfg.toolCallTimeoutMs === 'number' && Number.isFinite(cfg.toolCallTimeoutMs) ? cfg.toolCallTimeoutMs : undefined
   // P1 直读：透传 failOnStartupError（boolean 原样；字符串 "true"/"false" 兼容；
   // 其余形态视为未声明 = undefined，现网行为不变）。
-  const rawFos = cfg.failOnStartupError
-  const failOnStartupError =
-    typeof rawFos === 'boolean' ? rawFos
-    : typeof rawFos === 'string' && rawFos.toLowerCase() === 'true' ? true
-    : typeof rawFos === 'string' && rawFos.toLowerCase() === 'false' ? false
-    : undefined
+  const failOnStartupError = optionalBoolean(cfg.failOnStartupError)
   if (transport === 'stdio') {
     if (command === undefined) return { error: `server "${name}": stdio 需要 command` }
     const label = `server "${name}"`
@@ -297,4 +292,14 @@ export function serversToPatchYaml(servers: McpServers): string {
     lines.push(...emitYaml(row.config, '        '))
   }
   return lines.join('\n') + '\n'
+}
+
+/** 可选布尔读取：boolean 原样；字符串仅 true/false（大小写不敏感）；其余 undefined。 */
+function optionalBoolean(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw !== 'string') return undefined
+  const lowered = raw.toLowerCase()
+  if (lowered === 'true') return true
+  if (lowered === 'false') return false
+  return undefined
 }

@@ -25,6 +25,29 @@ function lineSep(text: string): string {
   return text.includes('\r\n') ? '\r\n' : '\n'
 }
 
+const ROW_START = /^-\s*id:/
+
+/** 定位 `- id: <rowId>` 行块 [idx, end)；找不到返回 undefined。 */
+function locateRow(lines: string[], rowId: string): { idx: number; end: number } | undefined {
+  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
+  const idx = lines.findIndex((line) => rowRe.test(line))
+  if (idx < 0) return undefined
+  let end = idx + 1
+  while (end < lines.length && !ROW_START.test(lines[end])) end += 1
+  return { idx, end }
+}
+
+function requireRow(lines: string[], rowId: string): { idx: number; end: number } {
+  const located = locateRow(lines, rowId)
+  if (!located) throw new Error(`row "- id: ${rowId}" not found in composition file`)
+  return located
+}
+
+/** 取行首空白数。 */
+function indentOf(line: string): number {
+  return /^(\s*)/.exec(line)?.[1].length ?? 0
+}
+
 /**
  * 在组合文件中对 `- id: <rowId>` 行做 `  <key>: <value>` 标记的插入/移除。
  * 逐行文本编辑，保留注释与 !!js 表达式原样（loader 的 yaml.dump 会丢注释，故不用）。
@@ -37,11 +60,7 @@ function lineSep(text: string): string {
 export function setRowFlag(text: string, rowId: string, key: string, value: boolean): string {
   const nl = lineSep(text)
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) throw new Error(`row "- id: ${rowId}" not found in composition file`)
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
+  const { idx, end } = requireRow(lines, rowId)
   const block = lines.slice(idx, end)
   const flagRe = new RegExp(`^\\s*${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
   const flagAt = block.findIndex((line) => flagRe.test(line))
@@ -89,13 +108,11 @@ export function setRowConfigKeys(
 ): string {
   const nl = lineSep(text)
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) throw new Error(`row "- id: ${rowId}" not found in composition file`)
-  const rowIndent = /^(\s*)/.exec(lines[idx])?.[1].length ?? 0
+  const located = requireRow(lines, rowId)
+  const { idx } = located
+  let end = located.end
+  const rowIndent = indentOf(lines[idx])
   const childIndent = rowIndent + 2
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
 
   // 定位 config: 块（行级缩进恰好等于 childIndent 的那个）
   let configAt = -1
@@ -117,7 +134,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       if (min < 0 || indent < min) min = indent
     }
@@ -130,7 +147,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       if (indent === keyIndent && re.test(line)) return i
     }
@@ -157,13 +174,13 @@ export function setRowConfigKeys(
         let j = i
         while (j < limit && lines[j].trim().length === 0) j += 1
         if (j >= limit) break
-        const nextIndent = /^(\s*)/.exec(lines[j])?.[1].length ?? 0
+        const nextIndent = indentOf(lines[j])
         if (nextIndent <= keyIndent) break
         span += j - i
         i = j
         continue
       }
-      const indent = /^(\s*)/.exec(lines[i])?.[1].length ?? 0
+      const indent = indentOf(lines[i])
       if (indent <= keyIndent) break
       span += 1
       i += 1
@@ -177,7 +194,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       last = i + 1
     }
@@ -201,31 +218,37 @@ export function setRowConfigKeys(
   // 写入：先试覆盖，再考虑新增
   // 注意：每写入一个键都要重算块尾 —— 否则同一批里的后续键会重复插入
   // （自测 ②「同键覆盖幂等」抓到的第二个 bug）。
-  for (const [key, value] of Object.entries(set)) {
-    if (configAt >= 0) {
-      const blockEnd = configBlockEnd(configAt, end)
-      const keyIndent = configKeyIndent(configAt, blockEnd)
-      const at = findKey(key, configAt, blockEnd, keyIndent)
-      const line = `${' '.repeat(keyIndent)}${key}: ${value}`
-      if (at >= 0) {
-        // 覆盖：连同旧值区间一起替换，否则块映射/块序列的子行会成为孤儿（见 keyValueSpan）
-        const span = keyValueSpan(at, blockEnd, keyIndent)
-        lines.splice(at, span, line)
-        end += 1 - span
-      } else {
-        lines.splice(blockEnd, 0, line)
-        end += 1
-      }
+  const upsertKey = (key: string, value: string, blockEnd: number, keyIndent: number): void => {
+    const at = findKey(key, configAt, blockEnd, keyIndent)
+    const line = `${' '.repeat(keyIndent)}${key}: ${value}`
+    if (at >= 0) {
+      // 覆盖：连同旧值区间一起替换，否则块映射/块序列的子行会成为孤儿（见 keyValueSpan）
+      const span = keyValueSpan(at, blockEnd, keyIndent)
+      lines.splice(at, span, line)
+      end += 1 - span
     } else {
-      // 行内没有 config: → 新建块。插到该行**最后一个非空行之后**（而非 end 之前）：
-      // end 是下一个 `- id:` 的位置，其前常有空行分隔符，插在 end 前会把空行顶到
-      // config 块上面（自测 ⑤ 抓到）。
-      let lastContent = idx
-      for (let i = idx + 1; i < end; i += 1) if (lines[i].trim().length > 0) lastContent = i
-      lines.splice(lastContent + 1, 0, `${' '.repeat(childIndent)}config:`, `${' '.repeat(childIndent + 2)}${key}: ${value}`)
-      end += 2
-      configAt = lastContent + 1
+      lines.splice(blockEnd, 0, line)
+      end += 1
     }
+  }
+  const appendKeyWithNewBlock = (key: string, value: string): void => {
+    // 行内没有 config: → 新建块。插到该行**最后一个非空行之后**（而非 end 之前）：
+    // end 是下一个 `- id:` 的位置，其前常有空行分隔符，插在 end 前会把空行顶到
+    // config 块上面（自测 ⑤ 抓到）。
+    let lastContent = idx
+    for (let i = idx + 1; i < end; i += 1) if (lines[i].trim().length > 0) lastContent = i
+    lines.splice(lastContent + 1, 0, `${' '.repeat(childIndent)}config:`, `${' '.repeat(childIndent + 2)}${key}: ${value}`)
+    end += 2
+    configAt = lastContent + 1
+  }
+  for (const [key, value] of Object.entries(set)) {
+    if (configAt < 0) {
+      appendKeyWithNewBlock(key, value)
+      continue
+    }
+    const blockEnd = configBlockEnd(configAt, end)
+    const keyIndent = configKeyIndent(configAt, blockEnd)
+    upsertKey(key, value, blockEnd, keyIndent)
   }
   return lines.join(nl)
 }
@@ -349,12 +372,9 @@ export function buildSkillMd(name: string, description: string, body: string): s
 /** 读取某行当前是否带 disabled: true（true/false/null=无标记）。 */
 export function rowDisabledState(text: string, rowId: string): boolean | null {
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) return null
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
-  const block = lines.slice(idx, end)
+  const located = locateRow(lines, rowId)
+  if (!located) return null
+  const block = lines.slice(located.idx, located.end)
   const flagLine = block.find((line) => /^\s*disabled:\s*(true|false)\s*$/.test(line))
   if (!flagLine) return null
   return /:\s*true\s*$/.test(flagLine)
