@@ -6,7 +6,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import type { McpRow, McpView, SkillsView, ToolSchema } from './shared-types'
+import type { McpRow, McpView, SkillRow, SkillsView, ToolSchema } from './shared-types'
 import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { projectServerOwner, getActiveWorkspace } from './project-mcp'
 import { disabledToolsOf, isToolDisabled } from './tool-disable'
@@ -37,12 +37,7 @@ export const SKILL_TOGGLE_POLL_MS = 80
 export const confirmedSkills = new Map<string, { modelInvocable: boolean; at: number }>()
 
 /** Skill 行视图（host 内部使用；对外形状见 shared-types 的 SkillRow）。 */
-export interface SkillView {
-  name: string
-  description: string
-  source: string
-  modelInvocable: boolean
-  userInvocable: boolean
+export interface SkillView extends SkillRow {
   path?: string
 }
 

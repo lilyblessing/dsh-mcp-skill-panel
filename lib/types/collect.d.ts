@@ -5,7 +5,7 @@
  * 分域缓存句柄。依赖方向：本模块只被 routes.ts / index.ts 消费。
  */
 import type { Context } from '@deepseek-ai/cordis';
-import type { McpView, SkillsView, ToolSchema } from './shared-types';
+import type { McpView, SkillRow, SkillsView, ToolSchema } from './shared-types';
 import type { McpCallController } from './mcpcall';
 import type { CatalogRuntime } from './index';
 /** 分域缓存 TTL：事件驱动失效为主，TTL 只是兜底（事件丢失场景） */
@@ -22,12 +22,7 @@ export declare const confirmedSkills: Map<string, {
     at: number;
 }>;
 /** Skill 行视图（host 内部使用；对外形状见 shared-types 的 SkillRow）。 */
-export interface SkillView {
-    name: string;
-    description: string;
-    source: string;
-    modelInvocable: boolean;
-    userInvocable: boolean;
+export interface SkillView extends SkillRow {
     path?: string;
 }
 export interface Deps {
