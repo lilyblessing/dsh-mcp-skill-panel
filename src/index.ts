@@ -189,6 +189,14 @@ const phase2Configs = new Map<string, Record<string, unknown>>()
 const phase2Mounted = new Map<string, () => unknown>()
 /** 在途挂载：同一个 server 的并发 reconcile / 按需重挂只 register 一次。 */
 const phase2Pending = new Map<string, Promise<void>>()
+/**
+ * 被闲置回收器主动卸载的 server（parked，审查 B1）：mount-all 的退避重试 / agent/created 对账
+ * 不得再把它们自动重挂，否则「空闲回收」会在每次新会话或下一次 driver tick 被撤销。
+ * 解除时机：按需调用（ensureEnabled→mountServer）成功重挂时，或用户关闭 idleUnload 恢复常驻时。
+ */
+const phase2Parked = new Set<string>()
+/** 在途卸载（审查 W1）：按需重挂前先等旧 dispose 完成，避免新旧两代 register/unregister 交错。 */
+const phase2Unmounting = new Map<string, Promise<void>>()
 let phase2MountCtx: Context | null = null
 /** 生命周期代次：teardown 后迟到的 mount Promise 只能自毁，不得把 disposer 塞回新代。 */
 let phase2Epoch = 0
@@ -201,6 +209,9 @@ let onPhase2Mounted: ((serverName: string) => void) | undefined
 
 /** 幂等挂起单个 server（Phase2 重挂与启动 reconcile 共用）。调用方负责 catch。 */
 async function phase2MountServer(serverName: string): Promise<void> {
+  // 审查 W1：若该 server 正在卸载，先等旧 dispose 完成再决定是否 register（避免新旧两代交错）。
+  const unmounting = phase2Unmounting.get(serverName)
+  if (unmounting !== undefined) await unmounting.catch(() => undefined)
   if (phase2Mounted.has(serverName)) return
   const inflight = phase2Pending.get(serverName)
   if (inflight !== undefined) return inflight
@@ -214,6 +225,8 @@ async function phase2MountServer(serverName: string): Promise<void> {
       return
     }
     phase2Mounted.set(serverName, dispose)
+    // 成功挂上 = 从 parked 解除（按需重挂 / 关闭闲置卸载后的恢复走这里）。
+    phase2Parked.delete(serverName)
     try { onPhase2Mounted?.(serverName) } catch { /* 记账失败不影响挂载 */ }
   }).finally(() => {
     if (phase2Pending.get(serverName) === pending) phase2Pending.delete(serverName)
@@ -225,10 +238,24 @@ async function phase2MountServer(serverName: string): Promise<void> {
 async function phase2UnmountServer(serverName: string): Promise<void> {
   const inflight = phase2Pending.get(serverName)
   if (inflight !== undefined) await inflight.catch(() => undefined)
+  const existing = phase2Unmounting.get(serverName)
+  if (existing !== undefined) return existing
   const dispose = phase2Mounted.get(serverName)
   if (dispose === undefined) return
+  const epoch = phase2Epoch
   phase2Mounted.delete(serverName)
-  await dispose()
+  const task: Promise<void> = (async () => {
+    try {
+      await dispose()
+    } finally {
+      // 仅当仍是同一代时才标记 parked（迟到的旧代卸载不得影响新代）；成功后 mount-all 不再自动重挂它。
+      if (epoch === phase2Epoch) phase2Parked.add(serverName)
+      // 卸载期间同一 server 的新卸载请求直接复用本 task（见上 existing 分支），故这里可无条件删自己的登记。
+      phase2Unmounting.delete(serverName)
+    }
+  })()
+  phase2Unmounting.set(serverName, task)
+  return task
 }
 
 /** 释放本代全部挂载；先作废代次，在途 Promise 完成后自行 dispose，不复活已清除的表。 */
@@ -237,6 +264,7 @@ function phase2Clear(): void {
   phase2MountCtx = null
   phase2Configs.clear()
   phase2Pending.clear()
+  phase2Parked.clear()
   const owned = [...phase2Mounted.values()]
   phase2Mounted.clear()
   for (const dispose of owned) { try { void dispose() } catch { /* ignore */ } }
@@ -804,7 +832,8 @@ function mountAllManagedServers(ctx: Context, mountCtx: Context, onError?: (name
     }
   } catch { /* list 不可用：按普通注册路径走，重名由 register 报错 */ }
   for (const [name, entry] of specs) {
-    if (phase2Mounted.has(name) || phase2Pending.has(name)) continue
+    // 审查 B1：闲置回收器 park 掉的 server 不再由对账/新 agent 自动重挂（等按需调用或关闭开关）。
+    if (phase2Mounted.has(name) || phase2Pending.has(name) || phase2Parked.has(name)) continue
     if (managedByOther.has(name)) continue
     phase2Configs.set(name, entry)
     void phase2MountServer(name).catch((error) => reportError(name, error))
@@ -850,7 +879,7 @@ function createMountDriver(
 }
 
 /**
- * 构造中间层应用器（原 apply 内联的 applyAutoManage）：显式接收 ctx/config/运行态/控制层/网关态。
+ * 构造中间层应用器（原 apply 内联的 applyAutoManage）：显式接收 ctx/运行态/控制层/网关态。
  * BLOCK-1（评审 §4）：本函数**整段手工重写**，不套 PR 的 hunk —— PR hunk 的上下文里
  * 没有本分支的 disposeGatewayStateSync 与 ensureOpenMounts 两行，接受 theirs 会让
  * 网关 restrict 不 lift、gw- 行不 remove（0.1.0 旧代实例冲突事故形态），且 preset
@@ -858,8 +887,9 @@ function createMountDriver(
  *   ① disposeGatewayStateSync 保留在最前；
  *   ② needed（{@link autoManageNeeded}）取代原来的布尔 on 作挂载条件；
  *   ③ installMcpVisibilityFilter 多传 gateFor（按模型分流）；
- *   ④ installMcpControlTools → reaper → autoDisposers = disposers（顺序不动）；
- *   ⑤ autoManageMounted 在挂载成功后置位；
+ *   ④ installMcpControlTools → autoDisposers = disposers（顺序不动）；闲置回收器改由
+ *      syncReaper/stopReaperIfAny 独立启停（idleUnload 可经 /config 热切，不重挂中间层）；
+ *   ⑤ autoManageMounted 在挂载成功后置位，随后 syncReaper；
  *   ⑥ ensureOpenMounts 保持在 needed 分支尾部。
  */
 function createAutoManageApplier(
@@ -886,7 +916,13 @@ function createAutoManageApplier(
   /** 按当下 (mounted && idleUnload) 同步回收器生命周期：只启停 reaper，不扰动其他中间层 disposer。 */
   const syncReaper = (): void => {
     if (catalogRuntime.autoManageMounted && catalogRuntime.idleUnload) {
-      if (!stopReaper) stopReaper = controller.startIdleReaper()
+      if (stopReaper) return
+      try {
+        stopReaper = controller.startIdleReaper()
+      } catch (error) {
+        // 审查 NIT：回收器启动失败只告警，不让 apply 处于「已挂载但抛错」的半成品状态。
+        ctx.logger.warn?.(`mcp-skill-panel: idle reaper start failed: ${messageOf(error)}`)
+      }
       return
     }
     stopReaperIfAny()
@@ -965,6 +1001,14 @@ function createAutoManageApplier(
     setIdleUnload: (enabled) => {
       catalogRuntime.idleUnload = enabled
       syncReaper()
+      if (enabled) return
+      // 关闭闲置卸载 = 恢复「全部常驻」：解除 parked 并立即重挂之前被回收器卸载的 server。
+      for (const name of [...phase2Parked]) {
+        phase2Parked.delete(name)
+        void phase2MountServer(name).catch((error: unknown) => {
+          ctx.logger.warn?.(`mcp-skill-panel: remount after idleUnload off failed for "${name}": ${messageOf(error)}`)
+        })
+      }
     },
   }
 }

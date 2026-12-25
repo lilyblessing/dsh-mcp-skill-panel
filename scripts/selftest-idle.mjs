@@ -57,7 +57,9 @@ try {
   // 2) 被卸载后，dsh_mcp_call 每次调用前的 ensureEnabled 必须重新 mountServer
   await controller.ensureEnabled('alpha')
   check('卸载后 ensureEnabled 重新 mountServer（调用前重挂）', mounts.length === 1 && mounts[0] === 'alpha', 'mounts=' + JSON.stringify(mounts))
-  check('ensureEnabled 刷新 lastUsed：立刻跑回收器不会回收（未到 keepAliveMs）', tick() === undefined && (await sleep(5), true) && unmounts.length === 1, 'unmountsAfterImmediateTick=' + unmounts.length)
+  tick()
+  await sleep(5)
+  check('ensureEnabled 刷新 lastUsed：立刻跑回收器不会回收（未到 keepAliveMs）', unmounts.length === 1, 'unmountsAfterImmediateTick=' + unmounts.length)
   // 3) 重挂后再次空闲 → 第二轮 reap（卸载→重挂→再卸载闭环）
   await sleep(50)
   tick()

@@ -902,9 +902,10 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
       void (async () => {
         try {
           await control.unmountServer?.(server)
-          // 二次检查：await 让出事件循环期间可能有新 call() 接手（refCount 升到 1），
-          // 此时放弃本轮回收，不清 owner 不打日志。
+          // 二次检查：await 让出事件循环期间可能有新 call() 接手（refCount 升到 1），或按需重挂
+          // 刷新了 lastUsed（noteMounted/ensureEnabled）→ 已产生新活动，放弃本轮收尾。
           if ((state.refCounts.get(server) ?? 0) > 0) return
+          if ((state.lastUsed.get(server) ?? 0) !== last) return
           await control.clearAiOwner(entryId)
           if (!reaperDiag.everDisabled.includes(server)) reaperDiag.everDisabled.push(server)
           counters().reaped += 1
@@ -912,8 +913,9 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
         } catch (error) {
           ctx.logger.warn?.(`mcp-skill-panel: idle reaper disable "${server}" failed: ${msgOf(error)}`)
         } finally {
-          // 仅在无新调用接手时才删除状态，防止把新 call() 的计数清掉。
-          if ((state.refCounts.get(server) ?? 0) === 0) {
+          // 仅在无新调用接手、且 lastUsed 仍是本轮快照（未被重挂刷新）时才清理状态；
+          // 否则会删掉新一轮挂载刚记的计时，让 server 永久掉出候选（审查 W1）。
+          if ((state.refCounts.get(server) ?? 0) === 0 && (state.lastUsed.get(server) ?? 0) === last) {
             state.aiEnabled.delete(server)
             state.refCounts.delete(server)
             state.lastUsed.delete(server)
