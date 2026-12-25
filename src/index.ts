@@ -42,7 +42,7 @@ import { snapshotFromSchemas, serverOfMcp, loadCatalog, saveCatalog } from './ca
 import { hiddenForAssembly, type AssemblyGate } from './filter'
 import { installAgentRestrictHide } from './agent-hide'
 import type { McpControlCtx } from './mcpcall'
-import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } from './mcpcall'
+import { createMcpCallController, installMcpControlTools, inventoryTraceDiag, type McpCallController } from './mcpcall'
 import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry, presetScopeKeys } from './standing-rows'
 import { createGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
@@ -578,10 +578,10 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
   }
 }
 
-/** 构建控制层依赖（McpControlCtx）：封闭 catalog/loader/state 的 IO。 */
-function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, caches: DomainCaches): McpControlCtx {
-  // 默认值与 Config schema 的 .default() 一致：schema 生效后 config 必有值，
-  // ?? 是「config 未经 schema 直接传入」时的防御性兜底（P2-10 收敛说明）。
+/** preset 行解析缓存（presetId+serverName → standing 行，有效 60s）；见下方 WARN-2 失效口径说明。 */
+function createCachedPresetRow(
+  ctx: Context,
+): (agent: Agent | undefined, serverName: string) => Promise<PresetMcpRow | undefined> {
   // preset 行缓存（presetId+serverName → standing 行，有效 60s）：inventory+
   // resolve+read 每次 mcp_call 都做太重，key 含 presetId（切 preset 即换 key，
   // 天然失效）。resolvePresetRow 与 presetTimeoutMs 共用同一缓存条目。
@@ -589,10 +589,7 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
   // 可能仍按旧快照放行/拒绝（fail-closed 方向：开→关走超时失败，关→开被误拒），
   // 下次会话/60s 后收敛。上限 500 条防异常 server 名撑大（含 ghost 负缓存）。
   const presetRowCache = new Map<string, { at: number; row: PresetMcpRow | undefined }>()
-  const cachedPresetRow = async (
-    agent: Agent | undefined,
-    serverName: string,
-  ): Promise<PresetMcpRow | undefined> => {
+  return async (agent: Agent | undefined, serverName: string): Promise<PresetMcpRow | undefined> => {
     try {
       const live = agent ?? agentRoots(ctx)[0] ?? ctx.agents.list()[0]
       const presetId = live ? (ctx.agentPresets.composedPreset(live.ctx) ?? null) : null
@@ -612,6 +609,13 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
       return undefined
     }
   }
+}
+
+/** 构建控制层依赖（McpControlCtx）：封闭 catalog/loader/state 的 IO。 */
+function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, caches: DomainCaches): McpControlCtx {
+  // 默认值与 Config schema 的 .default() 一致：schema 生效后 config 必有值，
+  // ?? 是「config 未经 schema 直接传入」时的防御性兜底（P2-10 收敛说明）。
+  const cachedPresetRow = createCachedPresetRow(ctx)
   const commitSnapshot = (serverName: string, tools: CatalogEntry[]): { tools: number; joined: boolean } => {
     runtime.catalog = { ...runtime.catalog, [serverName]: { tools, fetchedAt: Date.now(), source: 'live' as const } }
     runtime.dirty = true
@@ -747,6 +751,196 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
  */
 export function autoManageNeeded(master: boolean, byRoute: Readonly<Record<string, boolean>>): boolean {
   return master || Object.values(byRoute).some((value) => value === true)
+}
+
+/**
+ * 一次幂等对账：只负责「把当前发现的、尚未挂载的 server 交给 mcpManager.register」。
+ * - 不要求一次看全：启动时 preset registry 的 generation 往往晚于本插件 apply 完成，
+ *   因此由 inject 回调里的有限退避重试 + agent/created 唤醒反复调用本函数；
+ * - 已挂载/在途不重复 register；官方 mcpManager 原本已配置的同名 server 直接复用不抢注；
+ * - 失败必须逐 server 告警（旧实现 catch 完全静默，线上无法区分未发现 vs register 失败）。
+ */
+function mountAllManagedServers(ctx: Context, mountCtx: Context, onError?: (name: string, error: unknown) => void): void {
+  const specs = new Map<string, Record<string, unknown>>()
+  const reportError = (name: string, error: unknown): void => {
+    if (onError) onError(name, error)
+    else ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
+  }
+  const consider = (e: Entry): void => {
+    if (!isMcpEntry(e)) return
+    // 官方 manager/server 行：它是官方 mcpManager.register 的声明句柄，enabled 或 disabled 都只由官方管理。
+    // 特别是官方显式 disabled 的行，本插件绝不能把它当旧 dsh-mcp-client 配置载体重新拉起。
+    if (isOfficialManagerServerEntry(e)) return
+    // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
+    if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) return
+    const serverName = serverNameOf(e)
+    if (specs.has(serverName)) return
+    // 关键：registry 树里 disabled 行的 config 保留原始 !!js 包装（如 exa.headers.Authorization、
+    // mimo-image.env.MIMO_API_KEY 是 {__jsExpr} 而非 string）。官方 mcpManager 的 schema 只收
+    // 已求值字符串；整份交给 loader 的 interpolate（递归求值）再走白名单映射，否则这两类行
+    // register 会在校验阶段被拒绝且旧实现静默吞掉。求值失败按 server 记录，不阻断其它行。
+    let evaluated: unknown
+    try { evaluated = interpolate(e.ctx, mcpEntryConfig(e)) } catch (error) { reportError(serverName, new Error(`config expression: ${messageOf(error)}`)); return }
+    const managed = managedEntryFromConfig(evaluated)
+    if (!managed) return
+    // loader 行优先于 standing 行；同名只取第一份，避免双挂。
+    specs.set(serverName, managed)
+  }
+  // 仍处于启用态、由官方 loader 自己启动的 mcp-client（当前仅 host 行 mcp-sandboxie）已经在跑：
+  // 其工具已注册到全局；再 register 同名只会得到 "already in use by another mcp-client"
+  // 并生成一条 failed 状态。只接管 disabled 的配置载体行，以及 registry 的 preset 行。
+  for (const e of ctx.loader.entries()) {
+    if (isMcpEntry(e) && e.disabled !== true) continue
+    consider(e)
+  }
+  for (const e of standingMcpEntries()) consider(e)
+  if (specs.size === 0) return
+  const managedByOther = new Set<string>()
+  try {
+    const mgr = (mountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; configured?: unknown }> } }).mcpManager
+    for (const view of mgr?.list?.() ?? []) {
+      if (view?.configured === true && typeof view.name === 'string') managedByOther.add(view.name)
+    }
+  } catch { /* list 不可用：按普通注册路径走，重名由 register 报错 */ }
+  for (const [name, entry] of specs) {
+    if (phase2Mounted.has(name) || phase2Pending.has(name)) continue
+    if (managedByOther.has(name)) continue
+    phase2Configs.set(name, entry)
+    void phase2MountServer(name).catch((error) => reportError(name, error))
+  }
+}
+
+/**
+ * mcpManager 对账驱动：有限退避重试 + agent/created 唤醒；start 从 tick(0) 起跑，
+ * stop 停定时器并解绑监听。isStopped 是挂载世代已停止的只读探针。
+ */
+function createMountDriver(
+  ctx: Context,
+  mountCtx: Context,
+  isStopped: () => boolean,
+): { start: () => void; stop: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let driverStopped = false
+  const reported = new Set<string>()
+  const stop = (): void => { driverStopped = true; if (timer !== undefined) { clearTimeout(timer); timer = undefined } }
+  const run = (): void => {
+    if (driverStopped || isStopped()) return
+    try { mountAllManagedServers(ctx, mountCtx, (name, error) => {
+      if (reported.has(name)) return
+      reported.add(name)
+      ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
+    }) } catch (error) { ctx.logger.warn?.(`mcp-skill-panel: mount-all reconcile failed: ${messageOf(error)}`) }
+  }
+  // 总等待约 20.8s：registry 里的 preset 定义异步 mount（含 MCP 子行审计）通常远早于此完成。
+  // 每次 run 都是幂等对账；发现齐后多余轮次只做 Map 查询，不重复 register。
+  const retryDelays = [0, 50, 150, 350, 750, 1500, 3000, 5000, 5000, 5000]
+  const tick = (index: number): void => {
+    if (driverStopped || isStopped()) return
+    run()
+    if (index + 1 < retryDelays.length) {
+      timer = setTimeout(() => { timer = undefined; tick(index + 1) }, retryDelays[index + 1])
+    }
+  }
+  const offCreated = ctx.on('agent/created', () => { run(); return undefined })
+  return {
+    start: () => tick(0),
+    stop: () => { stop(); offCreated() },
+  }
+}
+
+/**
+ * 构造中间层应用器（原 apply 内联的 applyAutoManage）：显式接收 ctx/config/运行态/控制层/网关态。
+ * BLOCK-1（评审 §4）：本函数**整段手工重写**，不套 PR 的 hunk —— PR hunk 的上下文里
+ * 没有本分支的 disposeGatewayStateSync 与 ensureOpenMounts 两行，接受 theirs 会让
+ * 网关 restrict 不 lift、gw- 行不 remove（0.1.0 旧代实例冲突事故形态），且 preset
+ * 关态行永远拉不起来。逐项并集见下：
+ *   ① disposeGatewayStateSync 保留在最前；
+ *   ② needed（{@link autoManageNeeded}）取代原来的布尔 on 作挂载条件；
+ *   ③ installMcpVisibilityFilter 多传 gateFor（按模型分流）；
+ *   ④ installMcpControlTools → reaper → autoDisposers = disposers（顺序不动）；
+ *   ⑤ autoManageMounted 在挂载成功后置位；
+ *   ⑥ ensureOpenMounts 保持在 needed 分支尾部。
+ */
+function createAutoManageApplier(
+  ctx: Context,
+  config: Config,
+  catalogRuntime: CatalogRuntime,
+  control: McpControlCtx,
+  controller: McpCallController,
+  gatewayState: GatewayStateType,
+  gateFor: (agent: Agent | undefined) => AssemblyGate,
+  buildVisibility: () => ReadonlyMap<string, boolean>,
+): { apply: CatalogRuntime['applyAutoManage']; dispose: () => void } {
+  let autoDisposers: Array<() => void> = []
+  const apply: CatalogRuntime['applyAutoManage'] = (on, byRoute, hides) => {
+    for (const d of autoDisposers) d()
+    autoDisposers = []
+    disposeGatewayStateSync(ctx, gatewayState)
+    catalogRuntime.autoManage = on
+    if (byRoute !== undefined) catalogRuntime.autoManageByRoute = byRoute
+    if (hides !== undefined) catalogRuntime.middleLayerHides = hides
+    // 挂载条件不是「总开关 on」而是「有任何模型可能用到」：总开关关 + grok:true
+    // 也要挂，否则覆盖项永远无法生效（控制工具注册表是进程级的一份）。
+    const needed = autoManageNeeded(on, catalogRuntime.autoManageByRoute)
+    catalogRuntime.autoManageMounted = false
+    if (!needed) return
+    const disposers: Array<() => void> = []
+    try {
+      // 语义甲：mcp__ 隐藏改由 installAgentRestrictHide（restrict deny all）负责；旧装配过滤/SDK段/definitions/直调守卫不再安装（真机 e2e 验证 restrict 单独即可隐藏）。
+      disposers.push(installAgentRestrictHide(ctx, { gateFor, buildVisibility, isHidden: hiddenForAssembly }))
+      disposers.push(installMcpControlTools(ctx, control, controller, gateFor))
+      // 语义甲 Phase1：把全部 MCP server 一次性挂到官方 mcpManager（常驻）。时序注意：
+      // apply() 同步期 ctx.mcpManager / ctx.loader.entries 可能尚未就绪 → 注入 mcpManager 后
+      // 延迟一拍、实时重读 entries 再挂，避免早跑成空集（真 host e2e 实测的 0 挂载 bug）。
+      // 统一的挂载世代清理：旧 AutoManage 重配 / 插件卸载 / 热重载都会走这里。
+      let mountsStopped = false
+      let stopMountDrivers: (() => void) | undefined
+      disposers.push(() => {
+        mountsStopped = true
+        stopMountDrivers?.()
+        phase2Clear()
+      })
+      // cordis 访问 ctx.mcpManager 必须经 inject（否则 "cannot get property without inject"）。
+      // inject 回调的 child 才带 mcpManager → 用 child 作为挂载 ctx（loader 枚举仍用外层 ctx）。
+      try {
+        ctx.inject(['mcpManager'] as never, (child: Context) => {
+          if (mountsStopped) return
+          phase2MountCtx = child
+          const driver = createMountDriver(ctx, child, () => mountsStopped)
+          stopMountDrivers = driver.stop
+          driver.start()
+        })
+      } catch {
+        ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
+      }
+      // 语义甲 Phase2（opt-in 闲置卸载）：仅 idleUnload=true 启动回收器；默认关=常驻（Phase1 行为不变）。
+      if (config.idleUnload) {
+        const offReaper = controller.startIdleReaper()
+        disposers.push(() => offReaper())
+      }
+    } catch (error) {
+      for (const d of disposers) d()
+      catalogRuntime.autoManage = false
+      // G2：挂载失败时不得留下能把 gate 打开的覆盖项 —— 否则出现「覆盖项 true 但网关
+      // 未挂」：被覆盖的模型拿到 gate 打开的装配（控制工具投放），而 preset 关态行
+      // 拉不起来。清空覆盖表让 decisionFor 恒回退到已置 false 的总开关，
+      // 与 autoManageMounted=false 严格一致（state.json 里的用户意图不动）。
+      catalogRuntime.autoManageByRoute = {}
+      ctx.logger.warn(`mcp-skill-panel: autoManage enable failed: ${messageOf(error)}`)
+      return
+    }
+    autoDisposers = disposers
+    catalogRuntime.autoManageMounted = true
+    // P5：open 行网关挂载（fire-and-forget；失败记 lastCheck + errors，不抛）。
+    // 必须在 needed 分支尾部：preset 关态行靠它拉起（BLOCK-1 第 6 项）。
+    void ensureOpenMounts({ ctx, control, state: gatewayState }).catch((error: unknown) => {
+      ctx.logger.warn(`mcp-skill-panel: gateway ensureOpenMounts failed: ${messageOf(error)}`)
+    })
+  }
+  return {
+    apply,
+    dispose: () => { for (const d of autoDisposers) d() },
+  }
 }
 
 export function apply(ctx: Context, config: Config = {}): void {
@@ -978,7 +1172,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     on: catalogRuntime.decisionFor(agent).on,
     hideAll: catalogRuntime.middleLayerHides === 'all',
   })
-  let autoDisposers: Array<() => void> = []
   // P4 网关常驻态：随 autoManage 开关创建/释放（restrict lift + mounts 清理，
   // 不碰 standing 本体，靠 fiber unwind）。
   // P5（B2/D1）：gw- 行建在 loader root 树，fiber 不回收——关闭/卸载走 dispose
@@ -987,163 +1180,12 @@ export function apply(ctx: Context, config: Config = {}): void {
   debugGatewayState = gatewayState
   debugControllerStatus = () => controller.status()
   debugEnsureOpenMounts = () => ensureOpenMounts({ ctx, control, state: gatewayState })
-  // BLOCK-1（评审 §4）：本函数**整段手工重写**，不套 PR 的 hunk —— PR hunk 的上下文里
-  // 没有本分支的 disposeGatewayStateSync 与 ensureOpenMounts 两行，接受 theirs 会让
-  // 网关 restrict 不 lift、gw- 行不 remove（0.1.0 旧代实例冲突事故形态），且 preset
-  // 关态行永远拉不起来。逐项并集见下：
-  //   ① disposeGatewayStateSync 保留在最前；
-  //   ② needed（{@link autoManageNeeded}）取代原来的布尔 on 作挂载条件；
-  //   ③ installMcpVisibilityFilter 多传 gateFor（按模型分流）；
-  //   ④ installMcpControlTools → reaper → autoDisposers = disposers（顺序不动）；
-  //   ⑤ autoManageMounted 在挂载成功后置位；
-  //   ⑥ ensureOpenMounts 保持在 needed 分支尾部。
-  catalogRuntime.applyAutoManage = (on: boolean, byRoute?: Record<string, boolean>, hides?: 'disabled' | 'all') => {
-    for (const d of autoDisposers) d()
-    autoDisposers = []
-    disposeGatewayStateSync(ctx, gatewayState)
-    catalogRuntime.autoManage = on
-    if (byRoute !== undefined) catalogRuntime.autoManageByRoute = byRoute
-    if (hides !== undefined) catalogRuntime.middleLayerHides = hides
-    // 挂载条件不是「总开关 on」而是「有任何模型可能用到」：总开关关 + grok:true
-    // 也要挂，否则覆盖项永远无法生效（控制工具注册表是进程级的一份）。
-    const needed = autoManageNeeded(on, catalogRuntime.autoManageByRoute)
-    catalogRuntime.autoManageMounted = false
-    if (!needed) return
-    const disposers: Array<() => void> = []
-    try {
-      // 语义甲：mcp__ 隐藏改由 installAgentRestrictHide（restrict deny all）负责；旧装配过滤/SDK段/definitions/直调守卫不再安装（真机 e2e 验证 restrict 单独即可隐藏）。
-      disposers.push(installAgentRestrictHide(ctx, { gateFor, buildVisibility, isHidden: hiddenForAssembly }))
-      disposers.push(installMcpControlTools(ctx, control, controller, gateFor))
-      // 语义甲 Phase1：把全部 MCP server 一次性挂到官方 mcpManager（常驻）。时序注意：
-      // apply() 同步期 ctx.mcpManager / ctx.loader.entries 可能尚未就绪 → 注入 mcpManager 后
-      // 延迟一拍、实时重读 entries 再挂，避免早跑成空集（真 host e2e 实测的 0 挂载 bug）。
-      /**
-       * 一次幂等对账：只负责「把当前发现的、尚未挂载的 server 交给 mcpManager.register」。
-       * - 不要求一次看全：启动时 preset registry 的 generation 往往晚于本插件 apply 完成，
-       *   因此由 inject 回调里的有限退避重试 + agent/created 唤醒反复调用本函数；
-       * - 已挂载/在途不重复 register；官方 mcpManager 原本已配置的同名 server 直接复用不抢注；
-       * - 失败必须逐 server 告警（旧实现 catch 完全静默，线上无法区分未发现 vs register 失败）。
-       */
-      const doMountAll = (mountCtx: Context, onError?: (name: string, error: unknown) => void): void => {
-        const specs = new Map<string, Record<string, unknown>>()
-        const reportError = (name: string, error: unknown): void => {
-          if (onError) onError(name, error)
-          else ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
-        }
-        const consider = (e: Entry): void => {
-          if (!isMcpEntry(e)) return
-          // 官方 manager/server 行：它是官方 mcpManager.register 的声明句柄，enabled 或 disabled 都只由官方管理。
-          // 特别是官方显式 disabled 的行，本插件绝不能把它当旧 dsh-mcp-client 配置载体重新拉起。
-          if (isOfficialManagerServerEntry(e)) return
-          // 项目行（projmcp-*）由 project-mcp 经 loader.create 常驻管理 → 跳过，避免与 mcpManager 双挂。
-          if (String((e.options as { id?: string } | undefined)?.id ?? '').startsWith('projmcp-')) return
-          const serverName = serverNameOf(e)
-          if (specs.has(serverName)) return
-          // 关键：registry 树里 disabled 行的 config 保留原始 !!js 包装（如 exa.headers.Authorization、
-          // mimo-image.env.MIMO_API_KEY 是 {__jsExpr} 而非 string）。官方 mcpManager 的 schema 只收
-          // 已求值字符串；整份交给 loader 的 interpolate（递归求值）再走白名单映射，否则这两类行
-          // register 会在校验阶段被拒绝且旧实现静默吞掉。求值失败按 server 记录，不阻断其它行。
-          let evaluated: unknown
-          try { evaluated = interpolate(e.ctx, mcpEntryConfig(e)) } catch (error) { reportError(serverName, new Error(`config expression: ${messageOf(error)}`)); return }
-          const managed = managedEntryFromConfig(evaluated)
-          if (!managed) return
-          // loader 行优先于 standing 行；同名只取第一份，避免双挂。
-          specs.set(serverName, managed)
-        }
-        // 仍处于启用态、由官方 loader 自己启动的 mcp-client（当前仅 host 行 mcp-sandboxie）已经在跑：
-        // 其工具已注册到全局；再 register 同名只会得到 "already in use by another mcp-client"
-        // 并生成一条 failed 状态。只接管 disabled 的配置载体行，以及 registry 的 preset 行。
-        for (const e of ctx.loader.entries()) {
-          if (isMcpEntry(e) && e.disabled !== true) continue
-          consider(e)
-        }
-        for (const e of standingMcpEntries()) consider(e)
-        if (specs.size === 0) return
-        const managedByOther = new Set<string>()
-        try {
-          const mgr = (mountCtx as unknown as { mcpManager?: { list?: () => Array<{ name?: unknown; configured?: unknown }> } }).mcpManager
-          for (const view of mgr?.list?.() ?? []) {
-            if (view?.configured === true && typeof view.name === 'string') managedByOther.add(view.name)
-          }
-        } catch { /* list 不可用：按普通注册路径走，重名由 register 报错 */ }
-        for (const [name, entry] of specs) {
-          if (phase2Mounted.has(name) || phase2Pending.has(name)) continue
-          if (managedByOther.has(name)) continue
-          phase2Configs.set(name, entry)
-          void phase2MountServer(name).catch((error) => reportError(name, error))
-        }
-      }
-      // 统一的挂载世代清理：旧 AutoManage 重配 / 插件卸载 / 热重载都会走这里。
-      let mountsStopped = false
-      let stopMountDrivers: (() => void) | undefined
-      disposers.push(() => {
-        mountsStopped = true
-        stopMountDrivers?.()
-        phase2Clear()
-      })
-      // cordis 访问 ctx.mcpManager 必须经 inject（否则 "cannot get property without inject"）。
-      // inject 回调的 child 才带 mcpManager → 用 child 作为挂载 ctx（loader 枚举仍用外层 ctx）。
-      try {
-        ctx.inject(['mcpManager'] as never, (child: Context) => {
-          if (mountsStopped) return
-          phase2MountCtx = child
-          let timer: ReturnType<typeof setTimeout> | undefined
-          let driverStopped = false
-          const reported = new Set<string>()
-          const stop = (): void => { driverStopped = true; if (timer !== undefined) { clearTimeout(timer); timer = undefined } }
-          const run = (): void => {
-            if (driverStopped || mountsStopped) return
-            try { doMountAll(child, (name, error) => {
-              if (reported.has(name)) return
-              reported.add(name)
-              ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
-            }) } catch (error) { ctx.logger.warn?.(`mcp-skill-panel: mount-all reconcile failed: ${messageOf(error)}`) }
-          }
-          // 总等待约 20.8s：registry 里的 preset 定义异步 mount（含 MCP 子行审计）通常远早于此完成。
-          // 每次 run 都是幂等对账；发现齐后多余轮次只做 Map 查询，不重复 register。
-          const retryDelays = [0, 50, 150, 350, 750, 1500, 3000, 5000, 5000, 5000]
-          const tick = (index: number): void => {
-            if (driverStopped || mountsStopped) return
-            run()
-            if (index + 1 < retryDelays.length) {
-              timer = setTimeout(() => { timer = undefined; tick(index + 1) }, retryDelays[index + 1])
-            }
-          }
-          const offCreated = ctx.on('agent/created', () => { run(); return undefined })
-          stopMountDrivers = () => { stop(); offCreated() }
-          tick(0)
-        })
-      } catch {
-        ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
-      }
-      // 语义甲 Phase2（opt-in 闲置卸载）：仅 idleUnload=true 启动回收器；默认关=常驻（Phase1 行为不变）。
-      if (config.idleUnload) {
-        const offReaper = controller.startIdleReaper()
-        disposers.push(() => offReaper())
-      }
-    } catch (error) {
-      for (const d of disposers) d()
-      catalogRuntime.autoManage = false
-      // G2：挂载失败时不得留下能把 gate 打开的覆盖项 —— 否则出现「覆盖项 true 但网关
-      // 未挂」：被覆盖的模型拿到 gate 打开的装配（控制工具投放），而 preset 关态行
-      // 拉不起来。清空覆盖表让 decisionFor 恒回退到已置 false 的总开关，
-      // 与 autoManageMounted=false 严格一致（state.json 里的用户意图不动）。
-      catalogRuntime.autoManageByRoute = {}
-      ctx.logger.warn(`mcp-skill-panel: autoManage enable failed: ${messageOf(error)}`)
-      return
-    }
-    autoDisposers = disposers
-    catalogRuntime.autoManageMounted = true
-    // P5：open 行网关挂载（fire-and-forget；失败记 lastCheck + errors，不抛）。
-    // 必须在 needed 分支尾部：preset 关态行靠它拉起（BLOCK-1 第 6 项）。
-    void ensureOpenMounts({ ctx, control, state: gatewayState }).catch((error: unknown) => {
-      ctx.logger.warn(`mcp-skill-panel: gateway ensureOpenMounts failed: ${messageOf(error)}`)
-    })
-  }
+  const autoManage = createAutoManageApplier(ctx, config, catalogRuntime, control, controller, gatewayState, gateFor, buildVisibility)
+  catalogRuntime.applyAutoManage = autoManage.apply
   // 插件卸载兜底：释放当前挂载的中间层（effect disposer 手动调用后 fiber 卸载不再重复）。
   ctx.effect(
     () => () => {
-      for (const d of autoDisposers) d()
+      autoManage.dispose()
       disposeGatewayStateSync(ctx, gatewayState)
     },
     'mcp-skill-panel: autoManage teardown',
