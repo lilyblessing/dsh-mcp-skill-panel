@@ -1,3 +1,4 @@
+export declare const STATE_DIR: string;
 /**
  * 0.1.7：key = **预设声明行的 Loader 行 id**（如 `preset-standard-mcp`）→ 每行 → 意图与
  * 上次物化状态。不再是预设组合文件路径 —— 声明式预设没有独立文件（registry

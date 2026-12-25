@@ -34,8 +34,6 @@
  * 下次启动 apply 早期由 syncPresetFiles() 经 configEditor 物化到 profile patch。
  */
 import Schema from '@deepseek-ai/schemastery'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { interpolate, type Entry } from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -62,7 +60,7 @@ import type { McpView, SkillsView, ToolSchema } from './shared-types'
 import { createDomainCaches, getSchemasView, resolveCollectScopeKey, disposeCollectScope, type DomainCaches } from './collect'
 import { findPresetRowByServerName, type PresetMcpRow } from './preset-mcp'
 import { makeRoutes, setRowConfigApplyHook } from './routes'
-import { readState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute } from './state'
+import { readState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute, STATE_DIR } from './state'
 import { installRouteServices, resolveRoute, routeDecision, type RouteDecision, type RouteServices } from './model-route'
 import { syncPresetFiles } from './preset'
 import { applyPendingMcp } from './pending'
@@ -179,7 +177,7 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 /** 私有 catalog 持久化目录（与 state.ts 同目录 ~/.dsh/dsh-mcp-skill-panel）。 */
-const CATALOG_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
+const CATALOG_DIR = STATE_DIR
 /** mcp_call 注册/调用的默认超时（读 entry config toolCallTimeoutMs，缺省回退）。 */
 const DEFAULT_TOOL_TIMEOUT_MS = 60_000
 /** tools/change 后增量快照的去抖窗口。 */

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
 
 const LEGACY_STATE_DIR = join(homedir(), '.dsh', 'dsh-runtime-inventory')
-const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
+export const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
 const STATE_FILE = join(STATE_DIR, 'state.json')
 
 /**
