@@ -2,23 +2,35 @@
 
 > 本文件由 README.md「📋 变更日志」章节迁出（2026-10-19 README 重构），历史条目原样保留。
 
-## 0.9.0（2026-12-25）— 首个语义甲正式版：代码质量批次 + 闲置卸载
+## 0.9.0（2026-12-25）— 0.6.0 之后的首个正式版：统一 MCP 托管、全新管理面板与闲置卸载
 
-- 🎉 **语义甲（DSH 0.3.0 官方 API 全接管）首次正式发布**：GitHub `main` 与 npm `latest` 升级到本版本；官方 mcpManager 常驻托管、tools.restrict 真隐藏、dsh_mcp_search / dsh_mcp_call 渐进披露与直派成为默认产品形态。
-- 🧹 **代码质量清理批次**：删除死代码与陈旧导出；拆分 `src/index.ts` 大函数（挂载/驱动/应用器/预设行缓存）与 `src/routes.ts` 路由工厂；统一状态严格读取与错误上报。
-- 🛡 **L2 修复批次**：修复令牌负缓存/401 自愈、toolToggle 陈旧闭包、写队列版本化（失败不谎报成功）、网关读意图失败 fail-closed、project-mcp 换代竞态、/config 无变化不重挂、模型目录迟到结果不覆盖新结果、search top-K 前置过滤、预设解析边界与 flow 键引号等；每项带回归测试。
-- ⏰ **Phase2 闲置卸载（opt-in，默认关闭）**：新增前端「高级 → 闲置卸载（Phase2）」开关（role=switch，`POST /config {idleUnload}` 热启停，状态持久化 `state.config.idleUnload`）；开启后启动仍全量连接各 MCP 做探活并采集工具目录，空闲超过 `keepAliveMs`（默认 30s）的 server（含从未被调用过的）从 mcpManager 卸载以释放内存；catalog 保留，下次 `dsh_mcp_call` 自动重挂。修复回收后被 mount driver/agent-created 重挂（`phase2Parked`）、并发重挂竞态与关闭开关后恢复全部常驻。
-- 🧪 **验证**：typecheck / build / verify / selftest:mcp(125) / rowconfig / pending(6) / inner / state / idle 全绿；隔离 A/B 与独立审查 PASS；隔离与实机计时 soak 均通过（开启→空闲回收 280→0 tools→保持→关闭恢复 280 tools/8 connected）。
+这是 0.6.0 之后的首个正式版本，包含 0.7 和 0.8 系列开发版本的全部改动。
+
+### 主要新增与改进
+
+- **MCP 统一托管**：由 DSH 官方 `mcpManager` 统一管理 MCP 服务器的连接与生命周期；通过官方 `tools.restrict` 对每个 agent 隐藏 MCP 工具。
+- **精简的模型工具面**：MCP 工具不再进入模型工具表、PTC SDK 绑定或引导文本；模型只保留 `dsh_mcp_search` 与 `dsh_mcp_call` 两个入口。调用 MCP 不会改变模型的工具声明。
+- **分级检索与服务端直派**：支持服务器目录、服务器摘要、服务器内 top-K 检索、全目录 top-K 检索四级能力；检索默认返回 8 条、最多 10 条；`dsh_mcp_call` 由服务端直接派发到真实 MCP 工具。
+- **全新管理面板**：重新设计界面，提供实时指标卡、服务器卡片、工具列表筛选、逐工具与批量禁用；高级设置包含闲置卸载、按模型路由与工具预算；支持跟随宿主的明暗主题；同一页面管理技能（Skill）。
+- **实时状态与连接兼容**：面板显示每个服务器的官方实时状态与实际工具数，覆盖官方连接器、其他插件注册及配置中的服务器；不会重复启用官方已停用的服务器；支持带 `!!js` 环境变量求值的配置。
+- **闲置卸载（默认关闭）**：开启后启动时仍会连接全部 MCP 服务器完成可用性探测；空闲超过阈值（默认 30 秒）的服务器会自动卸载以释放内存，从未调用过的服务器同样适用。工具目录保留，检索不受影响；再次调用时自动重连。关闭开关后全部恢复常驻。
+- **MCP 添加方式统一**：新 MCP 通过 DSH 官方 MCP 连接器添加，面板不再提供自带的添加或导入入口。
+- **稳定性与数据一致性**：修复配置持久化、工具级禁用、模型目录缓存、MCP 返回结果与并发状态处理等问题，并补充自动化回归测试。
+
+### 升级说明
+
+- 目标宿主：DeepSeek Harness 0.3.0-rc.x 或兼容的 0.3.x 版本。
+- 从 0.6.0 升级后，MCP 的托管方式与面板交互有较大变化，详见 [README.md](./README.md)。
 
 ## 0.8.2（未发布）— 面板 UI 现代化 + 实时运行态
 
 - 🎨 **界面重塑**：对齐 DSH 宿主视觉，采用单一钴蓝强调色、留白与 14–16px 圆角、轻边框/阴影、等宽技术标识；顶部四张实时指标卡（运行状态 / 可用工具 / 模型暴露方式 / 模型直连声明数）。
-- 🗂 **服务器列表现代化**：每个 server 一行紧凑卡片（首字母图标、真实运行态胶囊、工具数、stdio / streamable-http 协议、经中间层标记）；点击展开工具列表和管理入口，新增实时筛选。旧的长篇过时开关/缓存警告与常驻路由大表默认不再展示，仅按模型路由与工具预算保留在「高级设置」折叠区。
-- 🧹 **删除语义甲下已无意义的控制**：不再渲染「启用/停用 AI 中间层」总开关、隐藏范围「仅手动停用/全部 MCP」二选一、以及仅服务于旧手动启停的「生效时机」卡。中间层按设计常驻、全部 MCP 经其隐藏与按需直派；不再提供会把中间层整体关掉或切回手动可见性的入口。旧 Host 配置/API 字段暂保留作向后兼容，前端不再暴露。
+- 🗂 **服务器列表现代化**：每个 server 一行紧凑卡片（首字母图标、真实运行态胶囊、工具数、stdio / streamable-http 协议、经按需调用层标记）；点击展开工具列表和管理入口，新增实时筛选。旧的长篇过时开关/缓存警告与常驻路由大表默认不再展示，仅按模型路由与工具预算保留在「高级设置」折叠区。
+- 🧹 **删除新架构下已无意义的控制**：不再渲染「启用/停用 AI 按需调用层」总开关、隐藏范围「仅手动停用/全部 MCP」二选一、以及仅服务于旧手动启停的「生效时机」卡。按需调用层按设计常驻、全部 MCP 经其隐藏与按需直派；不再提供会把按需调用层整体关掉或切回手动可见性的入口。旧 Host 配置/API 字段暂保留作向后兼容，前端不再暴露。
 - 📡 **实时状态口径**：`McpView → mcp[]` 新增长期运行态字段 `runtimeState`、`runtimeToolCount`、`runtimeError`，来自官方 `mcpManager.list()`；原生行以实际工具注册为准，不再用旧 `disabled/running` 配置载体假象。监听 `mcp-manager/status` 失效面板缓存。老字段保留作 API 兼容。
-- 🧭 **文案对齐语义甲**：中间层说明改为「工具不进模型工具表、常驻、search 检索 + call 直派」；不再宣称停用会立即释放上下文、临时启用/空闲回收等已不存在的旧行为。全部新增文案走 zh/en locale。
+- 🧭 **文案对齐新架构**：按需调用层说明改为「工具不进模型工具表、常驻、search 检索 + call 直派」；不再宣称停用会立即释放上下文、临时启用/空闲回收等已不存在的旧行为。全部新增文案走 zh/en locale。
 - ✅ 仅使用宿主主题 CSS 变量；亮/暗主题、窄屏响应式、减少动画偏好均有对应规则。
-- 📝 **README 重写 + 新 UI 截图**：入口文档对齐 0.8.2 语义甲；新增真实亮色面板截图（仅裁切对话框、无用户聊天内容），说明 top-K 渐进披露、声明面稳定与 token 开销边界；README.en 同步。
+- 📝 **README 重写 + 新 UI 截图**：入口文档对齐 0.8.2 新架构；新增真实亮色面板截图（仅裁切对话框、无用户聊天内容），说明 top-K 渐进披露、声明面稳定与 token 开销边界；README.en 同步。
 - ⚙️ **新装默认值对齐产品形态**：Config.autoManage 默认改 true，catalogRuntime 初始 true，启动忽略旧 state 的 master/hides 保存值，固定 applyAutoManage(true, byRoute, 'all')；旧 API 写字段仅兼容，不参与启动。package.json description 同步新定位。
 - 🚫 **关闭面板内 MCP 添加入口**：移除「添加 MCP」按钮、`showAdd` 状态与 `AddMcpModal`；MCP 模式顶部改为官方连接器指引提示（zh/en）。
   - 旧 `POST /api/mcp-skill-panel/mcp/add`（global / project 两条写入路径）现在统一返回 400 明确提示“请通过 DSH 官方 MCP 连接器添加”，不再写 profile patch 或 `.dsh/mcps`；`/mcp/preview` 只保留只读转换调试。
@@ -30,7 +42,7 @@
   - 取消 `mcp__*__load_tools` 的隐藏豁免（包括官方 `toolLoading:on-demand` L1 loader），保证零原生 MCP 声明面；selftest 增 2 项（117 项全绿）。
   - 归档死代码 `src/client/add-mcp.tsx`（bundle tree-shake 后已无入口），旧 `/mcp/add` 保持 400 + 官方连接器指引。
 
-## 0.8.1（未发布）— 语义甲真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
+## 0.8.1（未发布）— 新架构真机修复：隐藏真正落到 agent、preset 常驻、catalog 可检索
 
 - 🕳 **修复隐藏只作用在临时空 scope**：`tools.restrict()` 按**调用它的上下文**所属作用域生效，旧 `applyAgentHide` 在插件 ctx 下 `createScope` 再 restrict 只限制那个没人使用的 scope。现改为直接 `agent.ctx.tools.restrict({ deny })` 并返回官方精确 disposer，不再新建 scope fiber；deny 名单从插件根的无作用域基线计算，避免从已被自己隐藏的视图反推导致自触发。
 - 🔁 **恢复会话也隐藏**：`installAgentRestrictHide` 先监听再 `ctx.agents.list()` seed 已有 agents（rc.5 重启 resume 的 agent 不会再发 agent/created），随后 agent/created / tools/change 继续增量对账；500 次 tools/change 幂等验证通过。
@@ -38,10 +50,10 @@
 - 📸 **catalog 采集不再被 restrict 采空**：`snapshotEnabled` 改用无作用域全局根 ∪ 各 preset generation 根的未受限视图并集，按真实 `mcp__<server>__` schema 反推 server 写快照（不再依赖行是否 disabled / 行枚举齐全）；按需挂载成功后由 tools/change + requestSnapshot 自动补采。preset 行尚未枚举时禁止 prune，避免早期 host 单行把其余 last-good 删光。
 - 🧾 **摘要与实况同口径**：`[开]/[关]` 改为真实常驻挂载态；摘要/表头按本次 `exec.agent` 的实际 gate 输出，未启用隐藏的模型不再被宣称全部隐藏；hideAll 生效时才说全部经检索调用。
 - 🔌 **实机二轮发现并修复：`!!js` 配置求值**。registry 树里 disabled 行的 `headers.Authorization` / `env.MIMO_API_KEY` 等仍是 `{__jsExpr}` 包装，旧映射把对象直接交给官方 mcpManager schema，exa / mimo-image 注册被拒且日志只有一次警告。现在先用 loader 官方 `interpolate(e.ctx, config)` 递归求值，再按白名单映射；只接管 disabled 配置载体与 preset 行，已由官方 loader 直接运行的 host 行（sandboxie）不再重复 register。
-- 💬 **模型调用提示对齐语义甲**：`dsh_mcp_search` 命中后的 hint 不再教模型 `await tools["mcp__…"]` 直调（该绑定已被隐藏），统一指向 `dsh_mcp_call`；`[开]/[关]` 按 mcpManager 真实状态（含 native host 行）判定，不再把注册成功但连接失败的 instance 说成在跑。
+- 💬 **模型调用提示对齐新架构**：`dsh_mcp_search` 命中后的 hint 不再教模型 `await tools["mcp__…"]` 直调（该绑定已被隐藏），统一指向 `dsh_mcp_call`；`[开]/[关]` 按 mcpManager 真实状态（含 native host 行）判定，不再把注册成功但连接失败的 instance 说成在跑。
 - 🩺 **实机终验补修：原生 host 行不能凭 enabled 报 [开]**。跳过重复 register 后，原生 loader 行仍可能处于重连/未注册工具状态；`installedInventory` 现要求该 server 的工具确实出现在当前工具表才计 mounted，避免旧 catalog 快照造成“摘要可调用、实际 dsh_mcp_call 超时”的假阳性。注：本机 `mcp-sandboxie` 改为 disabled 配置载体，由本插件统一经官方 mcpManager 挂载。
 
-## 0.8.0（未发布）— 语义甲：DSH 0.3.0 官方 API 全接管
+## 0.8.0（未发布）— 新架构：DSH 0.3.0 官方 API 全接管
 
 - 🐛 **修复 `installAgentRestrictHide` 与 0.3.0 `tools.restrict()` 的自触发死循环（内存泄漏 / 界面卡死）**：`ScopedLayers.effect()` 在施加与撤销 restrict 时都会同步 emit `tools/change`，原监听器无条件重建 scope + restrict，导致每轮新建 scope fiber 永不回收（实测 3 分钟 11 万+ 个），且每次 `internal/plugin`/`internal/status` 触发 experimental-inspector 全量快照保留对象 → 内存线性飙升（5.8G）、CPU 打满、Web UI 无响应。改为幂等对账（先用临时 key 读应 deny 名单，与上次相同即跳过重建）+ 重入排队（自身事件只入队，本轮结束统一补算）。
 
@@ -50,7 +62,7 @@
 - 📸 **catalog 快照覆盖常驻 server**：`snapshotEnabled` 不再跳过 disabled 行，配合 `tools/change` 防抖重采，被挂载 server 的 tools 进 catalog，`dsh_mcp_search` 可检索命中（渐进披露闭环）。
 - 🧩 **适配 `@deepseek-ai/dsh-scope` ^0.3.0-rc.1**（peer 放宽）；新增 `src/middleware-mount.ts` / `src/agent-hide.ts` / `src/option-d-core.ts`；`dispatchInnerDirect` 用 0.3.0 批量 `execute`。
 - ✅ **真机 e2e（DSH 0.3.0-rc.4 + 真 MCP stdio server + mimo-v2.6-flash）**：模型 `dsh_mcp_search`→命中整 schema→`dsh_mcp_call`→真实工具返回；服务端无 agent 直派、工具永不进模型列表（零上下文抖动）。selftest 全绿（rowconfig / mcp 117 / pending 6 / inner）。
-- 🧹 **Phase 2 闲置卸载（opt-in）**：`config.idleUnload`（默认 false = 常驻，行为与 Phase1 一致）；开启后 idle > `keepAliveMs` 的 server 经 `mcpManager.dispose` 卸载、`dsh_mcp_call` 调用前经 `mountServer` 自动重挂（reaper 候选集改用 `lastUsed`、动作改 dispose）。**opt-in 路径需 soak 测试后再启用**。
+- 🧹 **闲置卸载 闲置卸载（opt-in）**：`config.idleUnload`（默认 false = 常驻，行为与 Phase1 一致）；开启后 idle > `keepAliveMs` 的 server 经 `mcpManager.dispose` 卸载、`dsh_mcp_call` 调用前经 `mountServer` 自动重挂（回收任务 候选集改用 `lastUsed`、动作改 dispose）。**opt-in 路径需 长时间测试 测试后再启用**。
 - 🧹 **清理死代码**：`src/option-d-core.ts`（无人引用的原型）移入 `.backup-deleted`。
 - 🧹 **移除旧遮蔽子系统**：`installMcpVisibilityFilter` + SDK 段遮蔽（A）/definitions 遮蔽（B′）/直调守卫（T2′）+ 4 个 `*StatusForDebug` 及 `routes /debug` 的 `sdkMasking`/`ptcMasking` 字段一并删除；`filter.ts` 仅留 `hiddenForAssembly` + `AssemblyGate`（隐藏已由 `restrict` 接管，真机 e2e 复测绿）。归档 `scripts/selftest-ptc-mask.mjs`。
 
@@ -59,7 +71,7 @@
 - 🕳 **PTC 真隐藏（DSH `0.2.3-alpha.2`）**：`tools:sdk` 段改由 `system-prompt/assemble` 用官方 `renderToolsSdk` 重渲染（**A**，canary 逐字节校验、不符即 fail-open）；同时遮蔽 `ctx.tools.definitions`（**B′**，只对真 Agent 视图生效 —— 面板采集走 opaque scope key，误过滤会断 catalog），让 SDK 段 / native header / run_code bindings 同源隐藏，而 `executable()` 不受影响；`tools/pre-execute` 守卫改为按 callId 判别（**T2′**：`:ptc:` 程序内直调与 native 顶层直调拦截，`mcp-call-*` 内层派发放行）；`mcp-resource-servers` 段按同一 gate/可见性重渲染（**A-2**，借用窗口不再泄漏 server 名）。实测：`mcp__` 声明 20→0、system message 89,180→42,416 字符，借用窗口 `tools:sdk` 零 delta。
 - 🧪 **新增 `scripts/selftest-ptc-mask.mjs`**：19 条断言覆盖 A / A-2 / B′ / T2′（含 scope key 放行、canary fail-open、native 顶层直调）。
 - 🔧 **`/debug` 新增 `ptcMasking`**：`sdkSection` / `resourceServers` / `definitions` 三段状态位，canary 不符或渲染器解析失败可观测。
-- 🔗 **PTC 中间层适配**：DSH `0.2.1-rc.2` `mode: ptc` 下，中间层内层派发（`dsh_mcp_call` 执行 MCP 工具）带 `parent` / `rootCallId`，符合 registry 的 nested 调用约定；模型直调的拦截行为不变。
+- 🔗 **PTC 按需调用层适配**：DSH `0.2.1-rc.2` `mode: ptc` 下，按需调用层内层派发（`dsh_mcp_call` 执行 MCP 工具）带 `parent` / `rootCallId`，符合 registry 的 nested 调用约定；模型直调的拦截行为不变。
 - 🙈 **PTC 下 `tools:sdk` 段遮蔽**：PTC 模式 MCP 工具位于 `tools:sdk` 提示词段（不走 `assembly.tools`），本插件的遮蔽对该段同样生效；`middleLayerHides` 默认值改为 `'all'`。
 - 🧩 **适配 `dsh-agent-preset-registry@0.2.1`**：模块级 `livePresetMounts` / `standingMountFor` 已被上游移除，挂载句柄改走实例级 registry generations（旧宿主仍回退模块级通路，三段式降级）。
 - 📦 **peer 放宽**：`@deepseek-ai/dsh-scope` 增加 `^0.2.0-rc.2` 分支（`^0.1.2-rc.1 || ^0.2.0-rc.2`）。
@@ -148,7 +160,7 @@
 
 ### v0.5.2（2026-08-24）— 审计修复
 
-- reaper×call 竞态（空闲回收 await 后二次检查引用计数，杜绝在途 mcp_call 被误清归属）
+- 回收任务×call 竞态（空闲回收 await 后二次检查引用计数，杜绝在途 mcp_call 被误清归属）
 - mcp_call 参数双编码归一化（normalizeArguments）与错误呈现（msgOf JSON 化，杜绝 [object Object]）
 - scope 钥匙改用 agent 对象（修复重启后 mcp_call 全量「未在超时内注册」）
 - 双缓存统一（getSchemasView 共享 raw schemas）；toggleSkill 确认改指数退避
@@ -193,7 +205,7 @@
 
 ### v0.4.2（2026-08-11）
 
-- AI 中间层（autoManage）：mcp_search/mcp_call 按需使用；装配过滤按 server 状态；面板 autoManage 开关 + 模型可见徽标
+- AI 按需调用层（autoManage）：mcp_search/mcp_call 按需使用；装配过滤按 server 状态；面板 autoManage 开关 + 模型可见徽标
 
 ### v0.4.1（2026-08-10）
 
@@ -201,7 +213,7 @@
 
 ### v0.4.0（2026-08-09）
 
-- AI 中间层初版：私有 catalog 持久化 + 面板停用态回填目录工具数
+- AI 按需调用层初版：私有 catalog 持久化 + 面板停用态回填目录工具数
 
 ### v0.3.x（2026-08-06 ~ 08-08）
 

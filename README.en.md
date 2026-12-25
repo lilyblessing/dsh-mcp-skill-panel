@@ -2,9 +2,9 @@
 
 # dsh-mcp-skill-panel
 
-**A modern MCP & Skills control panel for DeepSeek Harness**
+**An MCP & Skills management panel for DeepSeek Harness**
 
-Resident MCP servers · Progressive tool discovery · Stable model-facing tools
+Unified MCP hosting · On-demand tool discovery · Stable model-facing tools
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Version](https://img.shields.io/badge/version-0.9.0-blue)](./CHANGELOG.md)
@@ -14,20 +14,20 @@ Resident MCP servers · Progressive tool discovery · Stable model-facing tools
 
 </div>
 
-<p align="center"><img src="./docs/images/mcp-panel.jpg" alt="MCP & Skills panel 0.8.2" width="680"></p>
+<p align="center"><img src="./docs/images/mcp-panel.jpg" alt="MCP & Skills management panel" width="680"></p>
 
-<p align="center"><sub>Real 0.8.2 UI, light theme, powered by live official mcpManager state</sub></p>
+<p align="center"><sub>Panel UI · light theme · powered by live official mcpManager state</sub></p>
 
 ## What it is
 
-`dsh-mcp-skill-panel` adds an **MCP & Skills settings page** to DSH Web. It addresses a different problem from “yet another MCP client”: as MCP tool schemas pile up, they crowd the model's tool declarations and every request's context budget.
+`dsh-mcp-skill-panel` adds an **MCP & Skills management panel** to DeepSeek Harness settings. When an installation has many MCP tools, declaring every tool schema in each request consumes a large part of the context window. This plugin manages MCP connections and lets the model use MCP tools through search and on-demand calls only.
 
-Since **0.8.2 (Semantic A)** the plugin is built on DSH 0.3.0's official primitives:
+The plugin is built on the official interfaces provided by DSH 0.3.0:
 
-- **Resident servers** — configured MCP servers are mounted by `ctx.mcpManager` and stay connected.
-- **True hiding** — each agent uses official `ctx.tools.restrict` to deny every `mcp__*` tool. The model sees no native MCP declarations and gets no direct bindings.
-- **Progressive discovery** — only two MCP control tools remain: `dsh_mcp_search` and `dsh_mcp_call`. Search discloses a bounded top-K catalog; call dispatches to the real tool on the server side.
-- **Stable declarations, not zero token cost** — calling an MCP server never appends its tools to the model-visible declarations. Search results, selected schemas and real tool output still consume context normally; top-K, five-item previews and pagination bound their size.
+- **Unified hosting** — configured MCP servers are connected and managed by `ctx.mcpManager`.
+- **Tool isolation** — official `ctx.tools.restrict` hides every `mcp__*` tool from each agent.
+- **On-demand discovery** — the model keeps only two entry points, `dsh_mcp_search` and `dsh_mcp_call`. Search returns a small set of relevant tools; call dispatches to the real MCP tool on the plugin side.
+- **Stable context** — calling an MCP tool never adds that server's tools to the model's tool declarations. Tool results still use context normally; result counts and pagination keep them bounded.
 
 ```text
 User asks a question
@@ -37,31 +37,42 @@ User asks a question
   → server-side dispatch reaches the real MCP tool
 ```
 
-> Servers are resident and all MCP access goes through the middle layer. The old manual server toggles are gone from the product.
+> The model does not declare MCP tools directly; it searches first and calls on demand.
+
+## What changed from 0.6.0 to 0.9.0
+
+0.6.0 was the previous public release. Versions 0.7 and 0.8 were development releases; all of their changes are included in 0.9.0.
+
+- **New MCP integration** — connection management now uses the official DSH `mcpManager`, and tool hiding uses official `tools.restrict` instead of the plugin's own filters and guards.
+- **Simplified model tool surface** — MCP tools no longer appear in the model tool list, PTC SDK bindings or guidance text. The model only sees `dsh_mcp_search` and `dsh_mcp_call`, and calling MCP never changes its tool declarations.
+- **Graded search and server-side dispatch** — four discovery levels: server catalog, server summary, top-K within a server, and global top-K. Search returns 8 hits by default and at most 10; `dsh_mcp_call` dispatches directly to the real MCP tool.
+- **Live status and wider compatibility** — the panel shows each server's official runtime state and actual tool count, covering servers from the official connector, other plugins and configuration. Servers disabled in official configuration are never re-enabled by this plugin. Configurations using `!!js` environment evaluation are supported.
+- **Redesigned management panel** — live metric cards, server cards, tool filtering and per-tool/bulk enabling or disabling; per-model routing, tool budget and light/dark themes; Skills are managed on the same page.
+- **Idle unload (new in 0.9.0, off by default)** — when enabled in Advanced settings, startup still connects every MCP server for availability probing. Servers idle longer than the threshold (default 30 seconds) are unloaded to free memory and reconnect automatically on the next call. The tool catalog is kept, so search remains available.
+- **Unified MCP creation** — the panel no longer provides an add/import MCP flow; new servers are added through the official DSH MCP connector.
+- **Reliability and data consistency** — fixes for configuration persistence, tool-level disabling, model-list caching, MCP results and concurrent state handling, with additional automated regression tests.
 
 ## Highlights
 
-- **No raw MCP tools on the model surface** — PTC `run_code.tools` contains zero `mcp__*` entries.
-- **Four discovery levels** — empty catalog; one-server summary with total count and at most 5 previews; top-K within one server; global top-K. Full lists require explicit `all:true` and are paginated.
-- **Bounded output** — search defaults to 8 hits, max 10. Full-list pages default to 20, max 50. A 173-tool server can be summarized in about 2 KB rather than returning all schemas.
-- **Server-side dispatch** — `dsh_mcp_call` uses the plugin's agentless `ctx.tools.execute` path, so calling MCP never changes the tool list between requests.
-- **Live official status** — rows expose `connected / connecting / reconnecting / failed / disabled by official config` and the real tool count from `mcpManager.list()`, across official `config.servers`, `manager/server` rows and plugin registrations. Disabled official rows are never resurrected by this plugin.
-- **Clean modern UI** — four live metric cards, compact expandable server cards with filter, per-tool and bulk disabling, and a “More configuration…” editor for command / args / env / cwd / url / headers. Follows host light/dark themes.
-- **Skills in the same page** — list/manage skills and their model-invocation state, or create a new skill.
-- **Official connector owns MCP creation** — the panel no longer renders an add/import MCP button or modal, and the legacy add API rejects writes. Add new MCP servers from the official DSH connector; this panel hosts, displays, discovers and dispatches already configured servers and keeps tool-level disabling.
+- **Fixed model-facing MCP surface** — no `mcp__*` tools in model declarations, PTC `run_code.tools` or guidance; only `dsh_mcp_search` and `dsh_mcp_call` remain.
+- **Four discovery levels** — catalog → server summary → top-K within one server → global top-K. Search returns 8 hits by default and at most 10; a summary returns only the total count and up to 5 name/description previews; full lists are paginated (default 20, max 50).
+- **Server-side dispatch** — `dsh_mcp_call` invokes the real MCP tool through `ctx.tools.execute` without changing the model's tool declarations.
+- **Official hosting and live status** — runtime state comes from `mcpManager.list()`, covering the official connector, `manager/server` rows and other plugin registrations; the panel shows real connection state and actual tool counts.
+- **Management panel** — live metric cards, compact server cards, tool filtering, per-tool and bulk disabling, mounted-configuration editing for panel-managed servers, and host light/dark themes.
+- **Skills on the same page** — view and manage the Skills catalog and model-invocation state, or create a new skill.
+- **Single MCP creation entry point** — add new MCP servers through the official DSH MCP connector; the panel focuses on display, search, invocation and tool-level disabling.
 
 ## Compatibility & release status
 
-| | |
+| Item | Details |
 | --- | --- |
-| Branch | `main` · **0.9.0 released** |
-| Target host | DeepSeek Harness **0.3.0-rc.x** (requires official `mcpManager` and `tools.restrict`) |
-| Live verification | DSH `0.3.0-rc.5` Web on Windows, Node `v26.13.1`, real profile with 9 MCP servers / 308 tools |
+| Current version | `main` · **0.9.0 (released)** |
+| Target host | DeepSeek Harness **0.3.0-rc.x** or compatible 0.3.x (requires official `mcpManager` / `tools.restrict`) |
+| Live verification | DSH `0.3.0-rc.5` Web on Windows, Node `v26.13.1`, 9 MCP servers |
 | Node requirement | `>=22.19` |
 | License | MIT |
 
-> [!IMPORTANT]
-> **0.9.0 is released.** GitHub `main` and npm `latest` now ship the Semantic A version (0.9.0). The older `0.6.0` line uses the legacy architecture (manual server toggles and optional middle layer) and does not include the behavior, live status or UI documented here. Upgrade with the npm command below.
+> **0.9.0 is released.** GitHub `main` and npm `latest` both ship this version. The earlier `0.6.0` used the legacy architecture (manual server toggles and optional filtering modes) and does not include unified hosting, live status, the redesigned panel or idle unload. Use the npm command below to upgrade.
 
 ## Install
 
@@ -92,7 +103,7 @@ The deploy script copies the build outside the repository and links host `@deeps
 
 ### First run
 
-- The bundled `cordis.patch.yml` only inserts the plugin. **The AI middle layer is always enabled**; there is no master switch to find.
+- The bundled `cordis.patch.yml` only inserts the plugin. **On-demand MCP discovery and calls are always enabled**; no additional master switch is needed.
 - Existing MCP rows are configuration carriers mounted by the official manager. Per-server manual enable/disable buttons were removed.
 - Servers added/registered through the official connector, `mcpManager.config.servers`, or official `manager/server` rows are now merged into the panel list, tool totals and live status. Their configuration/lifecycle stays with the official UI; the panel shows them read-only and keeps tool-level disabling, without the legacy “More configuration” editor for those official entries.
 - Some servers need a user approval for every new connection, e.g. **sandboxie**. Approve its prompt; once connected its real status and tool count appear.
@@ -106,7 +117,7 @@ The deploy script copies the build outside the repository and links host `@deeps
 - **Servers**: compact cards with real status, middle-layer badge, tool count and transport. Click a row to expand tools, filter by tool name/description, disable individually or in bulk.
 - **Advanced settings** (collapsed by default): per-model routing and tool budget only. The old master switch, hide-scope radio and manual-toggle apply timing were removed.
 
-> **Per-model routing** is an optional escape hatch: default “follow master” uses progressive disclosure for everything; “force off” makes that specific model see native tools. Leave it empty if every model must use the middle layer.
+> **Per-model routing** is an advanced option: the default “follow” uses unified hosting and progressive disclosure; “force off” is an exception for a specific model that uses native direct tool declarations. To keep every model on plugin-managed hosting, do not set force off.
 
 ### Example model flow
 
@@ -131,29 +142,29 @@ The deploy script copies the build outside the repository and links host `@deeps
 
 > Counts are a snapshot of that profile. “Stable declarations” means the model-visible tool set does not churn; control-tool definitions and tool results still consume context. Actual latency depends on your machine and MCP backends.
 
-## Semantic A in one table
+## Key differences from 0.6.0
 
-| Concern | Old architecture (≤0.7.x / npm 0.6.0) | 0.9.0 (Semantic A) |
+| Concern | 0.6.0 | 0.9.0 |
 | --- | --- | --- |
-| Connection lifecycle | loader `entry.update` toggled servers manually | official `ctx.mcpManager` keeps them resident |
-| Visibility | custom assembly filters / SDK masking / guards | official per-agent `tools.restrict({ deny })` |
-| Manual MCP switches | present; disable meant unload | **removed**; resident and reached through the middle layer |
-| Master switch / hide scope | optional middle layer, disabled-only or all | **removed**; fixed to enabled + hide all `mcp__*` |
-| Catalog | old scope-dependent snapshot | collected from unrestricted real registrations, grouped by actual `mcp__<server>__` schemas |
-| Temporary wake / idle unload | per-call enable/disable churn | resident by default; legacy knobs not exposed |
+| MCP connection management | Manual per-server start/stop from the panel | Unified hosting by official `ctx.mcpManager` |
+| Model visibility | Plugin-owned filters and masking | Official per-agent `tools.restrict` | 
+| Manual MCP switches | Present; disabling unloaded the server | Removed; unified hosting with search and on-demand calls |
+| Tool discovery | Legacy catalog and filtering | Collected from real registrations with graded search and on-demand calls |
+| Idle handling | Per-call temporary enabling and idle shutdown | Resident by default; idle unload can be enabled in Advanced settings |
 
-Server-toggle cache warnings are gone with the toggles. Skills remain an independent catalog with their own invocation settings.
+Server switches that changed model tool declarations have been removed from the UI. Search and calls no longer change the model-facing tool set. Skills remain an independent catalog with their own invocation settings.
 
 ## Configuration
 
-Only two ordinary settings remain under **Advanced**:
+Common settings are under **Advanced**:
 
 | Setting | Meaning |
 | --- | --- |
-| Per-model routing | provider/model → provider → default. Inherit, force on or force off. Force off bypasses the middle layer for that model; unset means all progressive |
-| Tool budget | advisory warning threshold for all tools (including non-MCP); empty disables the warning |
+| Idle unload | Off by default. When enabled, startup still connects every MCP server for availability probing; servers idle longer than `keepAliveMs` (default 30 seconds) are unloaded from the official mcpManager to free memory and reconnect on the next call. Can also be set in `cordis.patch.yml` with `idleUnload: true` and `keepAliveMs`. |
+| Per-model routing | provider/model → provider → default. Inherit, force on or force off. |
+| Tool budget | Advisory warning threshold for all tools (including non-MCP); leave empty to disable. |
 
-Old Host fields `autoManage`, `middleLayerHides` and `applyMode` are accepted only for compatibility; startup no longer uses them to disable the middle layer or switch back to partial hiding. No extra config is needed on a fresh install. State/catalog live under `~/.dsh/dsh-mcp-skill-panel/`.
+State and persisted settings live under `~/.dsh/dsh-mcp-skill-panel/`.
 
 ## Known boundaries
 
@@ -168,7 +179,7 @@ Old Host fields `autoManage`, `middleLayerHides` and `applyMode` are accepted on
 
 <details><summary><b>Hiding and dispatch</b></summary>
 
-- Semantic A requires `ctx.mcpManager` and `ctx.tools.restrict` from DSH 0.3.0-rc.x. Older hosts should stay on the legacy 0.6.0 line.
+- This version requires official `ctx.mcpManager` and `ctx.tools.restrict` from DSH 0.3.0-rc.x. Older hosts should stay on 0.6.0.
 - Official `restrict` does not hide tools dynamically registered in an agent's own scope. This plugin does not use native on-demand declarations for managed servers; they are registered under the manager and covered by one deny baseline.
 - Agentless `ctx.tools.execute` is the execution channel used by `dsh_mcp_call`. Model visibility and tool reachability are separate.
 - Tool-level disabling is preserved and affects the effective searchable/callable catalog.
@@ -178,7 +189,7 @@ Old Host fields `autoManage`, `middleLayerHides` and `applyMode` are accepted on
 <details><summary><b>Verification scope and caveats</b></summary>
 
 - Verified live: resumed-agent hiding, nine managed servers, search→dispatch, catalog pruning after removing exa/mimo-image, dark theme and live status cards.
-- Phase2 idle unload (off by default; switch under Advanced → Idle unload (Phase2)): startup still connects every MCP server once for probing; servers idle longer than `keepAliveMs` (default 30s), including never-called ones, are reaped from mcpManager to free memory. The catalog is kept and the next `dsh_mcp_call` re-mounts on demand (cold-start latency); turning the switch off unparks and restores all resident servers. Isolated and live timed soak passed (drain → stay parked → off → remount).
+- Idle unload (off by default; switch under Advanced → Idle unload): startup still connects every MCP server for availability probing; servers idle longer than the threshold (default 30 seconds, configurable via `keepAliveMs` in `cordis.patch.yml`) are automatically unloaded to free memory, including servers that have never been called. The tool catalog is kept and search is unaffected; the next call reconnects automatically (with cold-start latency). Turning the switch off restores all servers to resident mode.
 - Latency figures are one-machine samples, not a performance promise.
 
 </details>
