@@ -21,7 +21,6 @@
  *   消除「下次会话进入前按全局展示/工具禁用作用域错判」的泄漏窗口。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { watch, type FSWatcher } from 'node:fs'
 import { access, readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'

@@ -15,7 +15,6 @@
  * 实现为模块级单例，被 routes / mcpcall / filter 共享。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { readState, writeState } from './state'
 import { serverOfMcp } from './catalog'
 import { projectServerOwner } from './project-mcp'
