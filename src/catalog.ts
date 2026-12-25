@@ -12,6 +12,7 @@
  */
 
 import type { ToolSchema } from './shared-types'
+import { writeFileAtomic } from './atomic-write'
 
 /** 单个工具的目录条目（完整 id + 描述 + 参数 schema）。 */
 export interface CatalogEntry {
@@ -186,6 +187,5 @@ export async function saveCatalog(dir: string, catalog: Catalog): Promise<void> 
   await fsp.mkdir(dir, { recursive: true })
   const file = catalogFileFor(dir)
   const json = JSON.stringify(catalog, null, 2)
-  await fsp.writeFile(`${file}.tmp`, json, { encoding: 'utf8', mode: 0o600 })
-  await fsp.rename(`${file}.tmp`, file)
+  await writeFileAtomic(file, json, { encoding: 'utf8', mode: 0o600 })
 }

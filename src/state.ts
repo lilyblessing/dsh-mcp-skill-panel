@@ -7,7 +7,8 @@
  */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
+import { readFile, rename, mkdir } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-write'
 
 const LEGACY_STATE_DIR = join(homedir(), '.dsh', 'dsh-runtime-inventory')
 export const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
@@ -157,8 +158,7 @@ export async function writeState(state: StateFile): Promise<void> {
       stateDirty = false
       const current = stateCache ?? state
       await mkdir(STATE_DIR, { recursive: true })
-      await writeFile(`${STATE_FILE}.tmp`, JSON.stringify(current, null, 2), 'utf8')
-      await rename(`${STATE_FILE}.tmp`, STATE_FILE)
+      await writeFileAtomic(STATE_FILE, JSON.stringify(current, null, 2), 'utf8')
     })
   await stateWriteChain
 }
