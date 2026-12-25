@@ -930,15 +930,15 @@ function createDebugRoute(
 }
 
 /**
-  // 0.6.0「更多配置」：读/写某个 MCP 行的**挂载配置**（cwd/command/args/env/url/headers…）。
-  //
-  // 动机：面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
-  // codegraph 这类按 cwd 认项目的 MCP 一旦缺 cwd 就表现为"行在跑却零工具"。
-  //
-  // 三段式（与 toggle 的架构一致，铁律不破）：
-  //   ① 立即生效：热改 live entry 的 config（实测干净：entry.update({config}) 不丢行）；
-  //   ② 意图落盘：写 state.json（运行期唯一安全的写面）；
-  //   ③ 启动物化：syncPresetFiles 在 apply 早期把意图写进预设行。
+ * 0.6.0「更多配置」：读/写某个 MCP 行的**挂载配置**（cwd/command/args/env/url/headers…）。
+ * 
+ * 动机：面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
+ * codegraph 这类按 cwd 认项目的 MCP 一旦缺 cwd 就表现为"行在跑却零工具"。
+ * 
+ * 三段式（与 toggle 的架构一致，铁律不破）：
+ *   ① 立即生效：热改 live entry 的 config（实测干净：entry.update({config}) 不丢行）；
+ *   ② 意图落盘：写 state.json（运行期唯一安全的写面）；
+ *   ③ 启动物化：syncPresetFiles 在 apply 早期把意图写进预设行。
  */
 function createRowConfigRoute(ctx: Context, caches: DomainCaches): (req: Req, res: Res) => void {
   const { invalidateMcp } = caches
@@ -1000,12 +1000,12 @@ function createRowConfigRoute(ctx: Context, caches: DomainCaches): (req: Req, re
 }
 
 /**
-  // 0.6.0 取证用（只读）：读某 server 行的**全量挂载配置**（含 cwd/command/args/env）。
-  //
-  // 面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
-  // codegraph 这类按 cwd 认项目的 MCP，配置错在哪正是靠这个端点定位的
-  // （症状：行"在跑"却零工具，因为没有 cwd → 子进程在会话工作区找不到索引）。
-  // 同时附带模块身份读数（模块私有 WeakMap 若错位会静默失联）。
+ * 0.6.0 取证用（只读）：读某 server 行的**全量挂载配置**（含 cwd/command/args/env）。
+ * 
+ * 面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
+ * codegraph 这类按 cwd 认项目的 MCP，配置错在哪正是靠这个端点定位的
+ * （症状：行"在跑"却零工具，因为没有 cwd → 子进程在会话工作区找不到索引）。
+ * 同时附带模块身份读数（模块私有 WeakMap 若错位会静默失联）。
  */
 function createDebugRowConfigRoute(ctx: Context): (req: Req, res: Res) => void {
   return handleAny([

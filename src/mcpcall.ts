@@ -366,7 +366,7 @@ async function ensureEnabled(
   serverName: string,
   entry: Entry,
 ): Promise<boolean> {
-  // 语义甲 Phase1：MCP server 由启动期 mountAllViaManager 常驻，此处不再做 loader 启停（no-op）。
+  // 语义甲 Phase1：MCP server 由启动期 mountAllManagedServers（index.ts）常驻，此处不再做 loader 启停（no-op）。
   // 不登记 AI owner、不返回 wasDisabled → 调用方永不触发 restore（server 常驻）。
   // Phase2（opt-in）：若因闲置被卸载，调用前重挂；并刷新 lastUsed 供回收判定。
   await control.mountServer?.(serverName)
