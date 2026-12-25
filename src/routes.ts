@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { Context } from '@deepseek-ai/cordis'
-import { mkdir, readFile, writeFile, rename, access } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
 import { dirname, join, parse as parsePath } from 'node:path'
 import { homedir } from 'node:os'
 import { readState, writeState, stateApplyMode, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget, type ApplyMode } from './state'
@@ -35,8 +35,8 @@ async function findPresetRowByServerNameLike(ctx: Context, serverName: string) {
 }
 import { resolveAgent, resolveCollectScopeKey, scopeKeySource, getSchemasView, mergeSchemas, collectMcp, collectSkills, confirmedSkills, pruneExpired, DOMAIN_TTL_MS, SKILL_TOGGLE_POLL_MS, type DomainCaches, type Deps } from './collect'
 import { isMcpEntry, serverNameOf } from './mcp-entry'
-import { findStandingEntryById, standingDiag, standingMcpEntries, findStandingEntryByServer } from './standing-rows'
-import { parseMcpServersJson, serversToPatchYaml, serversToRows, type McpServers, type McpRowConfig } from './mcp-convert'
+import { findStandingEntryById, standingDiag, findStandingEntryByServer } from './standing-rows'
+import { parseMcpServersJson, serversToPatchYaml } from './mcp-convert'
 import { remountWorkspace, projectServerOwner, getActiveWorkspace } from './project-mcp'
 import { disabledToolsOf, setToolDisabled, setToolsDisabledBulk, resolveToolBulkTargets } from './tool-disable'
 import type { McpCallController } from './mcpcall'
@@ -396,15 +396,6 @@ async function toggleSkill(deps: Deps, skillName: string, disabled: boolean, ses
   return { name: skillName, disabled, modelInvocable: !disabled, path: def.path, confirmed }
 }
 
-/* ── 添加 MCP（快速迁移）：mcpServers JSON → 全局 profile patch / 项目 .dsh/mcps ── */
-
-/**
- * 路由写文件队列：串行化 appendGlobalPatch / writeProjectMcp 的「读-改-写」。
- * 并发 POST（或多会话同时添加）若各自以旧内容为基底写盘，
- * 先写者的内容会被后写者整体覆盖丢失 → 全部走同一 Promise 链。
- */
-let fileWriteChain: Promise<unknown> = Promise.resolve()
-
 /** 0.6.0：配置合法性校验（UI 预校验与后端落盘共用同一套规则）。 */
 function validateRowConfig(config: Record<string, unknown>): void {
   const transport = config.transport === undefined ? undefined : String(config.transport)
@@ -585,139 +576,6 @@ function maskDescribed(described: Record<string, unknown>): Record<string, unkno
   const config = described.config
   if (config === null || typeof config !== 'object' || Array.isArray(config)) return described
   return { ...described, config: maskSecrets(config as Record<string, unknown>) }
-}
-
-/**
- * 定位 profile 的用户 patch 层（<profile>/cordis.patch.yml）。
- *
- * 0.1.7：路径由 `ctx.profileContext.patchPath` 直接提供（config-editor 亦以它为写入面，
- * 见 config-editor 的 documentPath）。旧口径「从任一 root 树 entry 的持久化文件名反推
- * cordis.yml 同目录」依赖 EntryTree 上的文件名属性，该属性在 0.1.7 不再是树的可依赖面，
- * 故删除，改为对本机尚未实证的 profileContext 做**显式存在性检查 + 明确报错**
- *（未验证项见 W0 报告 §6 U4：web profile 下恒为 <profile>/cordis.patch.yml 待实测）。
- */
-function profilePatchPath(ctx: Context): string {
-  const patchPath = (ctx as unknown as { profileContext?: { patchPath?: unknown } }).profileContext?.patchPath
-  if (typeof patchPath === 'string' && patchPath.length > 0) return patchPath
-  throw new Error('无法定位 profile 补丁文件 cordis.patch.yml（ctx.profileContext.patchPath 不可用；请确认 profile 已正常挂载后重试）')
-}
-
-/** 已存在检查：loader 存活行、standing 行或 patch 文本里已有同 id。 */
-function existingRowIds(ctx: Context, patchText: string): Set<string> {
-  const ids = new Set<string>()
-  // 0.6.6：必须同时看 standing 行。preset 行不在 loader 里（rc.1 起），只查 loader 会把
-  // 已安装的 server 全判成"不存在" → mcp/add 写出重复行 → serverName 同 scope 冲突。
-  for (const entry of [...ctx.loader.entries(), ...standingMcpEntries()]) {
-    if (!isMcpEntry(entry)) continue
-    ids.add(String(entry.options.id))
-  }
-  for (const line of patchText.split(/\r?\n/)) {
-    const m = /^\s*-?\s*id:\s*([^\s]+)\s*$/.exec(line)
-    if (m) ids.add(m[1])
-  }
-  return ids
-}
-
-/** 追加 `- insert:` patch 块到 profile cordis.patch.yml（串行排队 + 原子写 + 跟随原换行风格）。 */
-function appendGlobalPatch(ctx: Context, yamlBlock: string): Promise<{ file: string }> {
-  // 读-改-写整体进入全局写队列：并发请求下后到者基于先到者的写盘结果继续。
-  const run = fileWriteChain.then(async () => {
-    const file = profilePatchPath(ctx)
-    const existing = await readFile(file, 'utf8').catch(() => '')
-    const sep = existing.includes('\r\n') ? '\r\n' : '\n'
-    const text = existing.length > 0 && !existing.endsWith('\n') ? existing + sep : existing
-    const next = text + yamlBlock.replace(/\r?\n/g, sep)
-    await writeFile(`${file}.tmp`, next, 'utf8')
-    await rename(`${file}.tmp`, file)
-    return { file }
-  })
-  // 链尾兜底：单次失败不阻塞后续排队请求
-  fileWriteChain = run.catch(() => undefined)
-  return run
-}
-
-/** 把 servers 合并写入 <workspace>/.dsh/mcps/mcp.json（新建 server 覆盖同名旧值；读-改-写串行化）。 */
-function writeProjectMcp(workspace: string, servers: McpServers): Promise<{ file: string }> {
-  // 同一工作区并发 add 的场景（多会话）：排队保证 merge 基底是最新内容，不丢更新。
-  const run = fileWriteChain.then(async () => {
-    const mcpsDir = join(workspace, '.dsh', 'mcps')
-    const file = join(mcpsDir, 'mcp.json')
-    await mkdir(mcpsDir, { recursive: true })
-    let existing: Record<string, unknown> = {}
-    try {
-      const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed as Record<string, unknown>
-    } catch {
-      // 文件不存在或损坏：从空对象重建
-    }
-    let map: Record<string, unknown> = {}
-    if (existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)) {
-      map = existing.mcpServers as Record<string, unknown>
-    }
-    for (const [name, server] of Object.entries(servers)) map[name] = server
-    const payload = { ...existing, mcpServers: map }
-    await writeFile(`${file}.tmp`, JSON.stringify(payload, null, 2), 'utf8')
-    await rename(`${file}.tmp`, file)
-    return { file }
-  })
-  fileWriteChain = run.catch(() => undefined)
-  return run
-}
-
-/** 全局添加：写入 profile patch + 立即挂载到 loader（粘贴即用，重启由 patch 承接）。 */
-async function addGlobalMcp(ctx: Context, servers: McpServers): Promise<{ file: string; added: number; skipped: string[] }> {
-  const file = profilePatchPath(ctx)
-  const patchText = await readFile(file, 'utf8').catch(() => '')
-  const existingIds = existingRowIds(ctx, patchText)
-  const toAdd = new Map<string, McpRowConfig>()
-  const skipped: string[] = []
-  for (const row of serversToRows(servers)) {
-    if (existingIds.has(row.id)) {
-      skipped.push(String(row.config.serverName))
-      continue
-    }
-    toAdd.set(row.id, row)
-  }
-  const rows = [...toAdd.values()]
-  if (rows.length === 0) return { file, added: 0, skipped }
-  // 先挂载后落盘：挂载失败（如 serverName 全局唯一冲突）不应污染 patch
-  const mounted: Array<McpRowConfig> = []
-  for (const row of rows) {
-    try {
-      await ctx.loader.create(row)
-      mounted.push(row)
-    } catch (error) {
-      skipped.push(String(row.config.serverName))
-      ctx.logger.warn?.(`mcp-skill-panel: 全局 MCP "${row.config.serverName}" 挂载失败: ${messageOf(error)}`)
-    }
-  }
-  if (mounted.length === 0) return { file, added: 0, skipped }
-  await appendGlobalPatch(ctx, serversToPatchYaml(serversFromRows(mounted)))
-  return { file, added: mounted.length, skipped }
-}
-
-/** 从已挂载行重建 McpServers（落盘 patch 用；避免把未挂载成功的行写进去）。 */
-function serversFromRows(rows: McpRowConfig[]): McpServers {
-  const servers: McpServers = {}
-  for (const row of rows) {
-    const config = row.config as unknown as McpServerConfigLike
-    servers[config.serverName] = config as McpServers[string]
-  }
-  return servers
-}
-
-/** mcp-convert 的 McpServerConfig 最小形状（落盘重建用，字段与行 config 一致）。 */
-interface McpServerConfigLike {
-  serverName: string
-  transport: 'stdio' | 'streamable-http'
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  cwd?: string
-  url?: string
-  headers?: Record<string, string>
-  toolCallTimeoutMs?: number
-  failOnStartupError?: boolean
 }
 
 /* ── 添加 Skill（项目/全局） ───────────────────────────────────────────── */
