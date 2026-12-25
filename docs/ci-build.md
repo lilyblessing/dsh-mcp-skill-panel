@@ -23,28 +23,29 @@
 
 | 包 | 版本 | 作用 |
 | --- | --- | --- |
-| @deepseek-ai/cordis | 4.0.2 | Context/Events 基类 |
-| @deepseek-ai/schemastery | 3.18.1 | Config schema |
-| @deepseek-ai/cordis-plugin-loader | 1.0.3 | Entry 类型 |
-| @deepseek-ai/cordis-plugin-timer | 1.1.4 | timeout/interval 增补 |
-| @deepseek-ai/cordis-plugin-include | 1.0.7 | cordis 组合文件的 `include` 支持 |
-| @deepseek-ai/dsh-scope | 0.1.2-rc.1 | scopeOf |
-| @deepseek-ai/dsh-tools | 0.1.2-rc.1 | defineTool + tools 增补（自测运行时主链）|
-| @deepseek-ai/dsh-skill | 0.1.2-rc.1 | skills 增补 + skills/change 事件键 |
-| @deepseek-ai/dsh-agent | 0.1.2-rc.1 | agents 增补 |
-| @deepseek-ai/dsh-llm | 0.1.2-rc.1 | CallId 类型（自测运行时链）|
-| @deepseek-ai/dsh-system-prompt | 0.1.2-rc.1 | PromptAssembly 类型 |
-| @deepseek-ai/dsh-agent-preset-registry | 0.1.7-rc.1 | agentPresets 增补（0.2.0 起取代 0.1.x 的 `@deepseek-ai/dsh-agent-presets` 复数包）|
-| @deepseek-ai/dsh-host-webserver | 0.1.2-rc.1 | webServer 增补 |
-| @deepseek-ai/dsh-session | 0.1.2-rc.1 | sessions 增补（自测运行时链）|
-| @deepseek-ai/dsh-timeout | 0.1.2-rc.1 | dsh-llm 运行时依赖（自测链）|
-| @deepseek-ai/dsh-util-values | 0.1.2-rc.1 | 值原语（重复安装安全；dsh-* 运行时依赖）|
-| @deepseek-ai/dsh-atomic-write | 0.1.2-rc.1 | 原子写 `writeFileAtomic`（dsh-* 运行时依赖）|
-| @deepseek-ai/dsh-home-paths | 0.1.2-rc.1 | `~/.dsh` 路径辅助（dsh-* 运行时依赖）|
-| @deepseek-ai/dsh-invariants | 0.1.2-rc.1 | 运行时不变式注册表（invariants 增补）|
-| @deepseek-ai/dsh-session-projection | 0.1.2-rc.1 | 会话投影 seam（sessionProjections 增补）|
-| @deepseek-ai/dsh-settings | 0.1.2-rc.1 | 用户设置 seam（settings 增补）|
-| @deepseek-ai/dsh-typert-protocol | 0.1.2-rc.1 | Typert/Remote 元数据与 provider 协议（Context 增补）|
+| @deepseek-ai/cordis | 4.2.1 | Context/Events 基类 |
+| @deepseek-ai/schemastery | 3.20.1 | Config schema |
+| @deepseek-ai/cordis-plugin-loader | 1.2.1 | Entry 类型 |
+| @deepseek-ai/cordis-plugin-timer | 1.3.1 | timeout/interval 增补 |
+| @deepseek-ai/cordis-plugin-include | 1.2.1 | cordis 组合文件的 `include` 支持 |
+| @deepseek-ai/dsh-scope | 0.3.0-rc.5 | scopeOf |
+| @deepseek-ai/dsh-tools | 0.3.0-rc.5 | defineTool + tools 增补（自测运行时主链）|
+| @deepseek-ai/dsh-skill | 0.3.0-rc.5 | skills 增补 + skills/change 事件键 |
+| @deepseek-ai/dsh-agent | 0.3.0-rc.5 | agents 增补 |
+| @deepseek-ai/dsh-llm | 0.3.0-rc.5 | CallId 类型（自测运行时链）|
+| @deepseek-ai/dsh-system-prompt | 0.3.0-rc.5 | PromptAssembly 类型 |
+| @deepseek-ai/dsh-agent-preset-registry | 0.3.0-rc.5 | agentPresets 增补（0.2.0 起取代 0.1.x 的 `@deepseek-ai/dsh-agent-presets` 复数包）|
+| @deepseek-ai/dsh-host-webserver | 0.3.0-rc.5 | webServer 增补 |
+| @deepseek-ai/dsh-session | 0.3.0-rc.5 | sessions 增补（自测运行时链）|
+| @deepseek-ai/dsh-timeout | 0.3.0-rc.5 | dsh-llm 运行时依赖（自测链）|
+| @deepseek-ai/dsh-util-values | 0.3.0-rc.5 | 值原语（重复安装安全；dsh-* 运行时依赖）|
+| @deepseek-ai/dsh-atomic-write | 0.3.0-rc.5 | 原子写 `writeFileAtomic`（dsh-* 运行时依赖）|
+| @deepseek-ai/dsh-home-paths | 0.3.0-rc.5 | `~/.dsh` 路径辅助（dsh-* 运行时依赖）|
+| @deepseek-ai/dsh-session-projection | 0.3.0-rc.5 | 会话投影 seam（sessionProjections 增补）|
+| @deepseek-ai/dsh-settings | 0.3.0-rc.5 | 用户设置 seam（settings 增补）|
+| @deepseek-ai/dsh-typert-protocol | 0.3.0-rc.5 | Typert/Remote 元数据与 provider 协议（Context 增补）|
+
+> DSH 0.3.0 系列不再发布 `@deepseek-ai/dsh-invariants`，源码也无引用，故从 devDeps 移除。
 
 > 自测（selftest）会真实加载 `lib/index.js` → 运行时链：
 > `dsh-tools → cordis/schemastery/dsh-scope/dsh-llm/dsh-session`、`dsh-llm → dsh-timeout`。
@@ -56,7 +57,7 @@
 > `typescript`（`^5.6.0`，实装 5.9.3）。
 >
 > 另附 `peerDependencies`（供宿主闭包匹配，不是 CI 安装清单）：`@deepseek-ai/cordis` `^4.0.1`、
-> `@deepseek-ai/schemastery` `^3.18.1`、`@deepseek-ai/dsh-scope` `^0.1.2-rc.1 || ^0.2.0-rc.2`、
+> `@deepseek-ai/schemastery` `^3.18.1`、`@deepseek-ai/dsh-scope` `^0.1.2-rc.1 || ^0.2.0-rc.2 || ^0.3.0-rc.1`、
 > `@deepseek-ai/dsh-agent-preset-registry` `>=0.1.7-rc.1`。
 
 ## 三、GitHub Actions 流水线（.github/workflows/build.yml）
