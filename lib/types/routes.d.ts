@@ -10,11 +10,14 @@ export type Route = {
     path: string;
     handler: (req: Req, res: Res) => void;
 };
-/** 由 index.ts 在 apply 里注入（热改 live entry 的 config）。 */
-export declare function setRowConfigApplyHook(hook: (server: string, config: Record<string, unknown>) => Promise<{
+/**
+ * 由 index.ts 在 apply 里注入（热改 live entry 的 config）；传 null 或调用返回的 disposer 可清除。
+ * 返回的释放函数只清「仍是传入的那份 hook」（防旧代卸载把新代刚注入的钩子抹掉）。
+ */
+export declare function setRowConfigApplyHook(hook: ((server: string, config: Record<string, unknown>) => Promise<{
     ok: boolean;
     error?: string;
-}>): void;
+}>) | null): () => void;
 interface ModelsCatalog {
     providers: ProviderCatalogEntry[];
     cached: boolean;

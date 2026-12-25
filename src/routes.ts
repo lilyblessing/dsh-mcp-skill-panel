@@ -454,11 +454,17 @@ async function writeRowConfigIntent(
 
 let rowConfigApplyHook: ((server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>) | null = null
 
-/** 由 index.ts 在 apply 里注入（热改 live entry 的 config）。 */
+/**
+ * 由 index.ts 在 apply 里注入（热改 live entry 的 config）；传 null 或调用返回的 disposer 可清除。
+ * 返回的释放函数只清「仍是传入的那份 hook」（防旧代卸载把新代刚注入的钩子抹掉）。
+ */
 export function setRowConfigApplyHook(
-  hook: (server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>,
-): void {
+  hook: ((server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>) | null,
+): () => void {
   rowConfigApplyHook = hook
+  return () => {
+    if (rowConfigApplyHook === hook) rowConfigApplyHook = null
+  }
 }
 
 async function applyRowConfigToLive(

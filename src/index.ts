@@ -651,25 +651,13 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
     // 这里只做定位（返回 disabled/running 快照供调用方判定）。
     resolvePresetRow: async (serverName, agent) => cachedPresetRow(agent, serverName),
     // P1 直读：同一缓存条目透出全量挂载 config（网关 P4 重建 client 行用）。
-    resolvePresetConfig: async (serverName, agent) => {
-      try {
-        const row = await cachedPresetRow(agent, serverName)
-        return row?.config
-      } catch {
-        return undefined
-      }
-    },
-    presetTimeoutMs: async (serverName) => {
-      // rc.1 standing 组合兜底：loader 有行但缺 toolCallTimeoutMs 时补读；
-      // loader 无行的已启用预设行由 call() 预设直通分支处理（含超时直取），
-      // 这里保留作 loader 行的超时补读（与 resolvePresetRow 共行来源）。
-      try {
-        const row = await cachedPresetRow(undefined, serverName)
-        return row?.toolCallTimeoutMs
-      } catch {
-        return undefined
-      }
-    },
+    // D-obs6：cachedPresetRow（createCachedPresetRow）自身已 try/catch 永不抛，
+    // 旧实现外层的 try/catch 是不可达的防御分支（删掉不改变任何可观察行为）。
+    resolvePresetConfig: async (serverName, agent) => (await cachedPresetRow(agent, serverName))?.config,
+    // rc.1 standing 组合兜底：loader 有行但缺 toolCallTimeoutMs 时补读；
+    // loader 无行的已启用预设行由 call() 预设直通分支处理（含超时直取），
+    // 这里保留作 loader 行的超时补读（与 resolvePresetRow 共行来源）。
+    presetTimeoutMs: async (serverName) => (await cachedPresetRow(undefined, serverName))?.toolCallTimeoutMs,
     setAiOwner: (entryId, at) => setStateAiOwner(entryId, at),
     clearAiOwner: (entryId) => clearStateAiOwner(entryId),
     snapshotEnabled: () => snapshotEnabled(ctx, runtime, caches),
@@ -990,7 +978,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // 0.6.0「更多配置」的热应用钩子：路由层不碰 loader，经此改 live entry 的 config。
   // 实测依据（2026-09-13）：entry.update({ config }) 在 standing 行上干净生效、不丢行、1.2s。
   // 与持久化是两件事——意图落盘（state.json）+ 启动经 configEditor 物化才是持久化路径。
-  setRowConfigApplyHook(async (server, nextConfig) => {
+  const disposeRowConfigApply = setRowConfigApplyHook(async (server, nextConfig) => {
     const entry = findStandingEntryByServer(server)
     if (!entry) return { ok: false, error: `standing 行未找到：${server}` }
     try {
@@ -1178,15 +1166,23 @@ export function apply(ctx: Context, config: Config = {}): void {
   // 同步释放（fire-and-forget remove）；开启走 ensureOpenMounts 挂载 open 行。
   const gatewayState = createGatewayState()
   debugGatewayState = gatewayState
-  debugControllerStatus = () => controller.status()
-  debugEnsureOpenMounts = () => ensureOpenMounts({ ctx, control, state: gatewayState })
+  const debugController = () => controller.status()
+  debugControllerStatus = debugController
+  const debugMounts = () => ensureOpenMounts({ ctx, control, state: gatewayState })
+  debugEnsureOpenMounts = debugMounts
   const autoManage = createAutoManageApplier(ctx, config, catalogRuntime, control, controller, gatewayState, gateFor, buildVisibility)
   catalogRuntime.applyAutoManage = autoManage.apply
   // 插件卸载兜底：释放当前挂载的中间层（effect disposer 手动调用后 fiber 卸载不再重复）。
+  // D-obs2：同时复位诊断单例与热应用钩子（按身份比较，旧代卸载不误清新代刚赋的值），
+  // 否则 HMR 后 /debug 仍读到旧代网关态/控制器并阻留整棵旧 ctx。
   ctx.effect(
     () => () => {
       autoManage.dispose()
       disposeGatewayStateSync(ctx, gatewayState)
+      disposeRowConfigApply()
+      if (debugGatewayState === gatewayState) debugGatewayState = null
+      if (debugControllerStatus === debugController) debugControllerStatus = null
+      if (debugEnsureOpenMounts === debugMounts) debugEnsureOpenMounts = null
     },
     'mcp-skill-panel: autoManage teardown',
   )
