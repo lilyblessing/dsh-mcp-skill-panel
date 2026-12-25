@@ -1532,6 +1532,48 @@ await checkAsync('modelsCatalog：超时后迟到的真实抓取结果仍写缓�
   }),
 )
 
+await checkAsync('modelsCatalog：新抓取先完成写缓存后，更早启动的迟到结果不得覆盖（B-obs5）', () =>
+  withKeepAlive(async () => {
+    index.__resetModelsCache()
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const slow = {
+      listProviders: () => [{ id: 'p-old', name: 'OLD' }],
+      listModels: async () => {
+        await gate
+        return [{ id: 'm-old', name: 'M-OLD' }]
+      },
+    }
+    const timedOut = await index.modelsCatalog(slow, 20)
+    assert.deepEqual(timedOut.providers, [], '超时那次仍按空目录返回')
+    // B 接手：同一次超时清掉 inflight 后，新抓取先完成并写入缓存
+    const fast = {
+      listProviders: () => [{ id: 'p-new', name: 'NEW' }],
+      listModels: async () => [{ id: 'm-new', name: 'M-NEW' }],
+    }
+    const fresh = await index.modelsCatalog(fast, 200)
+    assert.deepEqual(fresh.providers, [{ provider: 'p-new', name: 'NEW', models: [{ id: 'm-new', name: 'M-NEW' }] }])
+    // A 迟到 resolve：旧结果不得覆盖 B，也不得续 TTL
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    let calls = 0
+    const probe = {
+      listProviders: () => {
+        calls += 1
+        return []
+      },
+      listModels: async () => [],
+    }
+    const hit = await index.modelsCatalog(probe, 200)
+    assert.equal(calls, 0, 'B 写入的缓存仍在，不应重新扇出')
+    assert.equal(hit.cached, true)
+    assert.deepEqual(hit.providers, [{ provider: 'p-new', name: 'NEW', models: [{ id: 'm-new', name: 'M-NEW' }] }], '迟到的旧抓取不得覆盖新抓取的结果')
+    index.__resetModelsCache()
+  }),
+)
+
 // ── 中间层隐藏范围与覆盖表（P3b：state.ts 两个 getter）─────────────────
 check('stateMiddleLayerHides：缺省 all（0.6.x 新默认），显式 disabled 与非法值回退 disabled', () => {
   assert.equal(index.stateMiddleLayerHides({}), 'all')

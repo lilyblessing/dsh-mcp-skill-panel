@@ -640,13 +640,18 @@ const modelsCache: {
   fetchedAt: number | null
   providers: ProviderCatalogEntry[] | null
   inflight: Promise<ProviderCatalogEntry[]> | null
-} = { fetchedAt: null, providers: null, inflight: null }
+  /** 抓取启动序号（单调递增）与已写入缓存的最大启动序号（B-obs5：只允许同序或更新的抓取写缓存）。 */
+  startedSeq: number
+  acceptedSeq: number
+} = { fetchedAt: null, providers: null, inflight: null, startedSeq: 0, acceptedSeq: 0 }
 
 /** 清空目录缓存（**仅供自测**：TTL 命中 / 失效 / 超时三条路径在 Node 侧的唯一入口）。 */
 export function __resetModelsCache(): void {
   modelsCache.fetchedAt = null
   modelsCache.providers = null
   modelsCache.inflight = null
+  modelsCache.startedSeq = 0
+  modelsCache.acceptedSeq = 0
 }
 
 /** 超时哨兵：`Promise.race` 无法把「超时」与「抓取真的返回空目录」区分开，故用唯一对象标记。 */
@@ -664,13 +669,18 @@ function fetchDeadline(ms: number): Promise<typeof MODELS_FETCH_TIMEOUT> {
 
 /** 发起一次真实抓取并登记为在飞（单飞）。返回登记进 `modelsCache.inflight` 的那个 promise。 */
 function startModelsFetch(llm: RouteServices['llm']): Promise<ProviderCatalogEntry[]> {
+  const seq = ++modelsCache.startedSeq
   const fetch = fetchProviderCatalog(llm).then((providers) => {
     // **迟到结果也写缓存**：本次抓取可能已因超时被调用方放弃，但抓回来的目录仍是新鲜读数，
     // 后续请求直接命中即可（超时只是一次请求的返回语义，不是「这次抓取作废」）。
-    // 若超时窗口内又发起了新抓取，则后完成者覆盖先完成者 —— 两者都是真实读数，
-    // 不构成竞态缺陷（不存在「写进过期数据」的路径：写缓存同时会刷新 fetchedAt）。
-    modelsCache.providers = providers
-    modelsCache.fetchedAt = Date.now()
+    // B-obs5：只允许启动序号 >= 已接受序号的抓取写缓存 —— 超时后已有新抓取（B）接手并先
+    // 完成写盘时，更早启动的 A 迟到 resolve 不得再用旧读数覆盖新结果并续 60s TTL。
+    // 无接手时（acceptedSeq 仍小于 A 的 seq）迟到结果照常写缓存，保留原语义。
+    if (seq >= modelsCache.acceptedSeq) {
+      modelsCache.acceptedSeq = seq
+      modelsCache.providers = providers
+      modelsCache.fetchedAt = Date.now()
+    }
     return providers
   })
   // 只清自己那一份在飞标记：超时路径会先清空 inflight，下一个请求可能已经建了新的抓取，
