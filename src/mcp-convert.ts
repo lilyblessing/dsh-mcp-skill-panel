@@ -13,6 +13,8 @@
  * 纯逻辑、零依赖（仅类型），可被 scripts/selftest 用构建产物直接覆盖。
  */
 
+import { messageOf } from './util'
+
 /** 显式 transport/type 标记归一：stdio/command→stdio；streamable-http/http/sse→streamable-http；未知返回 undefined。 */
 export function normalizeTransportToken(token: string): 'stdio' | 'streamable-http' | undefined {
   const t = token.toLowerCase()
@@ -168,7 +170,7 @@ export function parseMcpServersJson(text: string): ParseResult {
   try {
     raw = JSON.parse(text)
   } catch (error) {
-    return { servers: {}, errors: [`JSON 解析失败: ${error instanceof Error ? error.message : String(error)}`], warnings: [] }
+    return { servers: {}, errors: [`JSON 解析失败: ${messageOf(error)}`], warnings: [] }
   }
   if (!isPlainObject(raw)) {
     return { servers: {}, errors: ['期望 JSON 对象（mcpServers 映射）'], warnings: [] }

@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
+import { messageOf } from '../util'
 import { PANEL_CSS } from './theme'
 
 interface Props {
@@ -446,7 +447,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
         else setSkills(body.state as SkillsView)
       })
       .catch((err: unknown) => {
-        if (seq === ref.current) setError(err instanceof Error ? err.message : String(err))
+        if (seq === ref.current) setError(messageOf(err))
       })
   }, [currentSession])
 
@@ -498,7 +499,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
           onOk()
         })
         .catch((err: unknown) => {
-          setError(t('ri.toggleError', { error: err instanceof Error ? err.message : String(err) }))
+          setError(t('ri.toggleError', { error: messageOf(err) }))
           loadMcp()
           loadSkills()
         })
@@ -730,7 +731,7 @@ function RouteOverridesCard(props: {
       .catch((error: unknown) => {
         if (!alive) return
         // 降级而不是阻断：目录没有时卡片仍按覆盖表 ∪ 路由键渲染（= 加目录之前的行为）。
-        setErr(t('ri.routeCatalogFailed', { error: error instanceof Error ? error.message : String(error) }))
+        setErr(t('ri.routeCatalogFailed', { error: messageOf(error) }))
       })
     return () => {
       alive = false
@@ -747,7 +748,7 @@ function RouteOverridesCard(props: {
         await panelPost('/api/mcp-skill-panel/config', { routeOverride: { key, value } })
         loadMcp()
       } catch (error) {
-        setErr(error instanceof Error ? error.message : String(error))
+        setErr(messageOf(error))
       } finally {
         setBusyKey(null)
       }
@@ -1000,7 +1001,7 @@ function BudgetCard(props: { state: McpView; t: Props['t']; loadMcp: () => void 
         await panelPost('/api/mcp-skill-panel/config', { toolBudget: value })
         loadMcp()
       } catch (error) {
-        setErr(error instanceof Error ? error.message : String(error))
+        setErr(messageOf(error))
       } finally {
         setBusy(false)
       }
@@ -1134,7 +1135,7 @@ function McpPanel(props: {
         )
         loadMcp()
       } catch (err) {
-        setToolErr(err instanceof Error ? err.message : String(err))
+        setToolErr(messageOf(err))
         loadMcp()
       } finally {
         setBulkBusy((prev) => ({ ...prev, [serverName]: false }))
@@ -1162,7 +1163,7 @@ function McpPanel(props: {
         loadMcp()
       })
       .catch((err: unknown) => {
-        setToolErr(err instanceof Error ? err.message : String(err))
+        setToolErr(messageOf(err))
         loadMcp()
       })
       .finally(() => setToolBusy((prev) => ({ ...prev, [key]: false })))
@@ -1405,7 +1406,7 @@ function RowConfigModal(props: {
         if (cancelled) return
         applyConfig(body.config ?? {})
       } catch (e: unknown) {
-        if (!cancelled) setErr(e instanceof Error ? e.message : String(e))
+        if (!cancelled) setErr(messageOf(e))
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -1476,7 +1477,7 @@ function RowConfigModal(props: {
       }
       onSaved()
     } catch (e: unknown) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(messageOf(e))
     } finally {
       setSaving(false)
     }

@@ -6,6 +6,7 @@
  * 全部逻辑（token / 解析 / 提交）在本组件内部，views.tsx 只挂按钮与弹窗。
  */
 import React, { useCallback, useRef, useState } from 'react'
+import { messageOf } from '../util'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -284,7 +285,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           requestAnimationFrame(autoResize)
         })
         .catch((error: unknown) => {
-          setResult({ ok: false, text: t('ri.addSkillError', { error: error instanceof Error ? error.message : String(error) }) })
+          setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
         })
     },
     [autoResize, t],
@@ -312,7 +313,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
       onClose()
     } catch (error) {
       // 失败：留在弹窗内展示原因（服务端错误、名字冲突、目标不可写等）
-      setResult({ ok: false, text: t('ri.addSkillError', { error: error instanceof Error ? error.message : String(error) }) })
+      setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
     } finally {
       setBusy(false)
     }

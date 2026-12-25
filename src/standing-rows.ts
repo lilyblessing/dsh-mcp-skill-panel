@@ -46,6 +46,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
 import * as agentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import { isMcpEntry, serverNameOf } from './mcp-entry'
+import { messageOf } from './util'
 
 /** standing 组合的挂载描述（只取本插件用到的字段）。 */
 export interface StandingMount {
@@ -118,7 +119,7 @@ export function presetMounts(): StandingMount[] {
       diag = { ...diag, apiAvailable: true, apiError: null, apiVia: 'registryGenerations', mountsSeen: out.length, lastPresetIds: out.map((m) => String(m.presetId ?? '')) }
       return out
     } catch (error) {
-      diag = { ...diag, apiAvailable: true, apiError: error instanceof Error ? error.message : String(error) }
+      diag = { ...diag, apiAvailable: true, apiError: messageOf(error) }
       // 枚举失败落回路径 2 再试一次（旧导出若在仍是可用来源）。
     }
   }
@@ -135,7 +136,7 @@ export function presetMounts(): StandingMount[] {
       diag = { ...diag, apiAvailable: true, apiError: null, apiVia: 'livePresetMounts', mountsSeen: out.length, lastPresetIds: out.map((m) => String(m.presetId ?? '')) }
       return out
     } catch (error) {
-      diag = { ...diag, apiAvailable: true, apiError: error instanceof Error ? error.message : String(error) }
+      diag = { ...diag, apiAvailable: true, apiError: messageOf(error) }
       return []
     }
   }
@@ -258,7 +259,7 @@ function safeEntries(tree: StandingTree | undefined): Entry[] {
     const it = tree.entries()
     return Array.isArray(it) ? it : [...it]
   } catch (error) {
-    diag = { ...diag, apiError: error instanceof Error ? error.message : String(error) }
+    diag = { ...diag, apiError: messageOf(error) }
     return []
   }
 }
