@@ -10,6 +10,16 @@ import assert from 'node:assert/strict'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
+/** 在独立临时目录中运行断言，正常/异常结束都清理。 */
+async function withTempDir(prefix, run) {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  try {
+    return await run(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 /* ── 宿主闭包回填（P0-3）─────────────────────────────────────────────────────
  * lib/index.js → @deepseek-ai/dsh-agent-preset-registry 的 **peerDependencies** 里有三个
  * 本仓 devDependencies 未列、npm 安装也不会装的真实包：
@@ -251,34 +261,24 @@ check('serverOfMcp 解析 server 名', () => {
 })
 
 // 持久化往返：临时目录
-await checkAsync('catalog 持久化往返（临时目录）', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-selftest-'))
-  try {
-    const c = buildCatalog()
-    await catalog.saveCatalog(dir, c)
-    const loaded = await catalog.loadCatalog(dir)
-    assert.deepEqual(Object.keys(loaded).sort(), Object.keys(c).sort())
-    assert.deepEqual(loaded.cheatengine.tools.map((t) => t.name), c.cheatengine.tools.map((t) => t.name))
-    assert.equal(loaded.chrome.tools[0].description, '导航到 URL')
-    assert.equal(loaded.calcmcp.fetchedAt, undefined || 1 || loaded.calcmcp.fetchedAt) // 字段存在即可
-    // 原子写：不应留下 tmp 文件
-    assert.throws(() => readFileSync(join(dir, 'catalog.json.tmp'), 'utf8'))
-    // 文件确实存在
-    readFileSync(join(dir, 'catalog.json'), 'utf8')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('catalog 持久化往返（临时目录）', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  const c = buildCatalog()
+  await catalog.saveCatalog(dir, c)
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(Object.keys(loaded).sort(), Object.keys(c).sort())
+  assert.deepEqual(loaded.cheatengine.tools.map((t) => t.name), c.cheatengine.tools.map((t) => t.name))
+  assert.equal(loaded.chrome.tools[0].description, '导航到 URL')
+  assert.equal(loaded.calcmcp.fetchedAt, 1) // 字段存在即可：原值 1 经持久化往返仍为 1
+  // 原子写：不应留下 tmp 文件
+  assert.throws(() => readFileSync(join(dir, 'catalog.json.tmp'), 'utf8'))
+  // 文件确实存在
+  readFileSync(join(dir, 'catalog.json'), 'utf8')
+}))
 
-await checkAsync('loadCatalog 缺失目录返回空', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-selftest-'))
-  try {
-    const loaded = await catalog.loadCatalog(dir)
-    assert.deepEqual(loaded, {})
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('loadCatalog 缺失目录返回空', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(loaded, {})
+}))
 
 // setRowFlag 不动（回归护栏）
 check('setRowFlag 行为不变', () => {
@@ -525,58 +525,48 @@ check('toJsTemplate：单引号转义 \\\'，经 YAML 单引号标量翻倍后�
 })
 
 // ── project-mcp：工作空间 .dsh/mcps 扫描（根目录先读、子目录覆盖去重） ──────────
-await checkAsync('scanWorkspaceMcp：根目录 + 子目录都读，子目录覆盖根目录同名 server', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-scan-'))
-  try {
-    const mk = await import('node:fs/promises')
-    // 根目录 mcp.json：codegraph（根）+ anysearch
-    await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
-    await mk.writeFile(
-      join(dir, '.dsh', 'mcps', 'mcp.json'),
-      JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-root' }, anysearch: { url: 'http://root' } } }),
-    )
-    // 子目录 a：覆盖 codegraph（command 变 codegraph-sub）+ 新增 github
-    await mk.mkdir(join(dir, '.dsh', 'mcps', 'a'), { recursive: true })
-    await mk.writeFile(
-      join(dir, '.dsh', 'mcps', 'a', 'mcp.json'),
-      JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-sub' }, github: { command: 'gh' } } }),
-    )
-    // 子目录 b：新增 exa
-    await mk.mkdir(join(dir, '.dsh', 'mcps', 'b'), { recursive: true })
-    await mk.writeFile(join(dir, '.dsh', 'mcps', 'b', 'mcp.json'), JSON.stringify({ mcpServers: { exa: { url: 'http://exa' } } }))
+await checkAsync('scanWorkspaceMcp：根目录 + 子目录都读，子目录覆盖根目录同名 server', () => withTempDir('dsh-mcp-scan-', async (dir) => {
+  const mk = await import('node:fs/promises')
+  // 根目录 mcp.json：codegraph（根）+ anysearch
+  await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
+  await mk.writeFile(
+    join(dir, '.dsh', 'mcps', 'mcp.json'),
+    JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-root' }, anysearch: { url: 'http://root' } } }),
+  )
+  // 子目录 a：覆盖 codegraph（command 变 codegraph-sub）+ 新增 github
+  await mk.mkdir(join(dir, '.dsh', 'mcps', 'a'), { recursive: true })
+  await mk.writeFile(
+    join(dir, '.dsh', 'mcps', 'a', 'mcp.json'),
+    JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-sub' }, github: { command: 'gh' } } }),
+  )
+  // 子目录 b：新增 exa
+  await mk.mkdir(join(dir, '.dsh', 'mcps', 'b'), { recursive: true })
+  await mk.writeFile(join(dir, '.dsh', 'mcps', 'b', 'mcp.json'), JSON.stringify({ mcpServers: { exa: { url: 'http://exa' } } }))
 
-    const warnings = []
-    const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
-    // 三个来源的 server 都在（根 2 + 子 a 2 + 子 b 1 = 4 个去重后）
-    assert.deepEqual(Object.keys(servers).sort(), ['anysearch', 'codegraph', 'exa', 'github'])
-    // 子目录覆盖根目录：codegraph 用子目录 a 的 command
-    assert.equal(servers.codegraph.command, 'codegraph-sub')
-    assert.equal(servers.codegraph.transport, 'stdio')
-    // 根目录保留未被覆盖的
-    assert.equal(servers.anysearch.url, 'http://root')
-    assert.equal(warnings.length, 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  const warnings = []
+  const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
+  // 三个来源的 server 都在（根 2 + 子 a 2 + 子 b 1 = 4 个去重后）
+  assert.deepEqual(Object.keys(servers).sort(), ['anysearch', 'codegraph', 'exa', 'github'])
+  // 子目录覆盖根目录：codegraph 用子目录 a 的 command
+  assert.equal(servers.codegraph.command, 'codegraph-sub')
+  assert.equal(servers.codegraph.transport, 'stdio')
+  // 根目录保留未被覆盖的
+  assert.equal(servers.anysearch.url, 'http://root')
+  assert.equal(warnings.length, 0)
+}))
 
-await checkAsync('scanWorkspaceMcp：无 .dsh/mcps 目录 → 空；坏 JSON 跳过并告警', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-scan-'))
-  try {
-    // 无目录 → 空
-    assert.deepEqual(await index.scanWorkspaceMcp(dir), {})
-    // 坏 JSON → 跳过 + warn
-    const mk = await import('node:fs/promises')
-    await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
-    await mk.writeFile(join(dir, '.dsh', 'mcps', 'mcp.json'), '{bad json')
-    const warnings = []
-    const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
-    assert.deepEqual(servers, {})
-    assert.ok(warnings.length > 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('scanWorkspaceMcp：无 .dsh/mcps 目录 → 空；坏 JSON 跳过并告警', () => withTempDir('dsh-mcp-scan-', async (dir) => {
+  // 无目录 → 空
+  assert.deepEqual(await index.scanWorkspaceMcp(dir), {})
+  // 坏 JSON → 跳过 + warn
+  const mk = await import('node:fs/promises')
+  await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
+  await mk.writeFile(join(dir, '.dsh', 'mcps', 'mcp.json'), '{bad json')
+  const warnings = []
+  const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
+  assert.deepEqual(servers, {})
+  assert.ok(warnings.length > 0)
+}))
 
 // ── add-skill：buildSkillMd / isValidSkillName（创建技能的纯逻辑） ───────────────
 check('isValidSkillName：kebab-case 合法/非法', () => {
