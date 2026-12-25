@@ -10,6 +10,7 @@
  *   CatalogEntry.name 是完整工具 id（mcp__<server>__<tool>），description 一句话，
  *   parameters 是 JSON Schema 参数对象。
  */
+import type { ToolSchema } from './shared-types';
 /** 单个工具的目录条目（完整 id + 描述 + 参数 schema）。 */
 export interface CatalogEntry {
     name: string;
@@ -35,11 +36,7 @@ export declare function serverOfMcp(name: string): string | null;
  * 从 tools.schemas(scope) 的结果里，按 `mcp__<serverName>__` 前缀抽取该 server
  * 的全部工具条目。name 是完整工具 id；参数取原样 JSON Schema。
  */
-export declare function snapshotFromSchemas(schemas: ReadonlyArray<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>, serverName: string): CatalogEntry[];
+export declare function snapshotFromSchemas(schemas: ReadonlyArray<ToolSchema>, serverName: string): CatalogEntry[];
 /**
  * 关键词全文检索 top-K（P3 网关定稿：加权 B）。
  * 打分（bench `.scratch/mvt-5-search-bench.mjs` 实测定稿，加权 B）：

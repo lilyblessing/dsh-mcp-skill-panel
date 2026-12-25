@@ -9,6 +9,13 @@
 
 export type McpStatus = 'active' | 'disabled' | 'idle' | 'failed'
 
+/** 工具 schema 的最小通用形状（tools.getAll / catalog 兜底 / collect 缓存共用）。 */
+export interface ToolSchema {
+  name?: unknown
+  description?: unknown
+  parameters?: unknown
+}
+
 export interface McpRow {
   entryId: string
   rowId: string

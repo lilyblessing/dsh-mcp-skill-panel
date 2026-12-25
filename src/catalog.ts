@@ -11,6 +11,8 @@
  *   parameters 是 JSON Schema 参数对象。
  */
 
+import type { ToolSchema } from './shared-types'
+
 /** 单个工具的目录条目（完整 id + 描述 + 参数 schema）。 */
 export interface CatalogEntry {
   name: string
@@ -48,7 +50,7 @@ export function serverOfMcp(name: string): string | null {
  * 的全部工具条目。name 是完整工具 id；参数取原样 JSON Schema。
  */
 export function snapshotFromSchemas(
-  schemas: ReadonlyArray<{ name?: unknown; description?: unknown; parameters?: unknown }>,
+  schemas: ReadonlyArray<ToolSchema>,
   serverName: string,
 ): CatalogEntry[] {
   const prefix = `mcp__${serverName}__`

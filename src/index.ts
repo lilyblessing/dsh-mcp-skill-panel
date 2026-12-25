@@ -58,7 +58,7 @@ export type { GatewayCallOpts, GatewayCallState } from './mcpcall'
 export { MCP_SEARCH_TOOL, MCP_CALL_TOOL, CONTROL_TOOL_NAMES } from './mcpcall'
 // 空查能力摘要表的口径文案（selftest 回归护栏：G3 —— hideAll 下不得宣称「对模型可见」）
 export { buildSummaryHeader } from './mcpcall'
-import type { McpView, SkillsView } from './shared-types'
+import type { McpView, SkillsView, ToolSchema } from './shared-types'
 import { createDomainCaches, getSchemasView, resolveCollectScopeKey, disposeCollectScope, type DomainCaches } from './collect'
 import { findPresetRowByServerName, type PresetMcpRow } from './preset-mcp'
 import { makeRoutes, setRowConfigApplyHook } from './routes'
@@ -449,7 +449,6 @@ async function persistCatalog(next: () => Context, runtime: CatalogRuntime): Pro
  * 进程级缓存：apply 早期预热一次，快照与面板路径共用同一 standing scope key
  *（0.1.7 该 key 是 acquireScope 的**租约**，卸载时由 ctx.effect 归还，见下）。
  */
-type CatalogSchema = { name?: unknown; description?: unknown; parameters?: unknown }
 
 /**
  * catalog 的采集口径：**未受限的根/预设根视图并集**，绝不借用某个 agent 的 scope。
@@ -459,9 +458,9 @@ type CatalogSchema = { name?: unknown; description?: unknown; parameters?: unkno
  * - 各 generation 的 scopeKey：官方预设行自己的注册（如仍在运行的 mcp-client）。
  * 去重后返回；老宿主拿不到 generation key 时回退旧的 standing 租约。
  */
-async function resolveScopeSchemas(ctx: Context, caches: DomainCaches): Promise<CatalogSchema[]> {
-  const merged = new Map<string, CatalogSchema>()
-  const add = (list: ReadonlyArray<CatalogSchema>): void => {
+async function resolveScopeSchemas(ctx: Context, caches: DomainCaches): Promise<ToolSchema[]> {
+  const merged = new Map<string, ToolSchema>()
+  const add = (list: ReadonlyArray<ToolSchema>): void => {
     for (const schema of list) {
       const name = String(schema?.name ?? '')
       if (name.length > 0 && !merged.has(name)) merged.set(name, schema)

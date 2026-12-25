@@ -25,6 +25,7 @@ import { isToolDisabled } from './tool-disable'
 import { dispatchInnerDirect } from './inner-exec'
 import { rootContext } from './util'
 import type { PresetMcpRow, PresetMcpClientConfig } from './preset-mcp'
+import type { ToolSchema } from './shared-types'
 
 /** 空闲回收器扫描周期（ms）。 */
 const REAPER_INTERVAL_MS = 10_000
@@ -198,7 +199,7 @@ export interface McpControlCtx {
    */
   storeInventory?(
     serverName: string,
-    schemas: ReadonlyArray<{ name?: unknown; description?: unknown; parameters?: unknown }>,
+    schemas: ReadonlyArray<ToolSchema>,
   ): Promise<{ tools: number; joined: boolean } | null>
 
   /** 已安装 MCP server 清单（含用户关闭的）：enabled=配置开关，open/mounted=真实常驻挂载态。 */

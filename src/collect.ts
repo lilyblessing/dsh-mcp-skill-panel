@@ -6,7 +6,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import type { McpRow, McpView, SkillsView } from './shared-types'
+import type { McpRow, McpView, SkillsView, ToolSchema } from './shared-types'
 import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { projectServerOwner, getActiveWorkspace } from './project-mcp'
 import { disabledToolsOf, isToolDisabled } from './tool-disable'
@@ -61,7 +61,7 @@ export interface DomainCaches {
   /** MCP 工具聚合缓存（per scope），tools/change 时随 mcpCache 一起清 */
   mcpAggregates: Map<object | null, { at: number; value: McpAggregate }>
   /** schemas 原始缓存（per scope），路径 A/B 共享同一份深克隆结果 */
-  schemasCache: Map<object | null, { at: number; schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> }>
+  schemasCache: Map<object | null, { at: number; schemas: Array<ToolSchema> }>
   invalidateMcp: () => void
   invalidateSkills: () => void
 }
@@ -70,7 +70,7 @@ export function createDomainCaches(): DomainCaches {
   const mcpCache = new Map<string, { at: number; promise: Promise<McpView> }>()
   const skillsCache = new Map<string, { at: number; promise: Promise<SkillsView> }>()
   const mcpAggregates = new Map<object | null, { at: number; value: McpAggregate }>()
-  const schemasCache = new Map<object | null, { at: number; schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> }>()
+  const schemasCache = new Map<object | null, { at: number; schemas: Array<ToolSchema> }>()
   return {
     mcpCache,
     skillsCache,
@@ -115,7 +115,7 @@ export function getSchemasView(
   caches: DomainCaches,
   scopeKey: object | undefined,
   ttlMs: number,
-): Array<{ name?: unknown; description?: unknown; parameters?: unknown }> {
+): Array<ToolSchema> {
   const key = scopeKey ?? null
   const now = Date.now()
   // 轻量清理：删除超过 max(ttlMs, DOMAIN_TTL_MS) 的旧条目（防驻留）
@@ -123,7 +123,7 @@ export function getSchemasView(
   pruneByTtl(caches.schemasCache, now, maxTtl)
   const hit = caches.schemasCache.get(key)
   if (hit && now - hit.at < ttlMs) return hit.schemas
-  const schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> = scopeKey
+  const schemas: Array<ToolSchema> = scopeKey
     ? ctx.tools.getAll(scopeKey as Parameters<typeof ctx.tools.getAll>[0]).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
     : ctx.tools.getAll().map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }))
   caches.schemasCache.set(key, { at: now, schemas })
@@ -258,9 +258,9 @@ export interface McpAggregate {
  * 同名条目 scoped 优先（占位条目会压过全局完整 schema，当前两视图同源不触发）。
  */
 export function mergeSchemas(
-  scoped: Array<{ name?: unknown; description?: unknown; parameters?: unknown }>,
-  global: Array<{ name?: unknown; description?: unknown; parameters?: unknown }>,
-): Array<{ name?: unknown; description?: unknown; parameters?: unknown }> {
+  scoped: Array<ToolSchema>,
+  global: Array<ToolSchema>,
+): Array<ToolSchema> {
   if (!global || global.length === 0) return scoped
   const seen = new Set<string>()
   for (const schema of scoped) seen.add(String(schema?.name ?? ''))
@@ -307,7 +307,7 @@ function getMcpAggregate(
   pruneExpired(caches.mcpAggregates, Date.now())
   const hit = caches.mcpAggregates.get(key)
   if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.value
-  let schemas: Array<{ name?: unknown; description?: unknown; parameters?: unknown }> = []
+  let schemas: Array<ToolSchema> = []
   try {
     schemas = getSchemasView(ctx, caches, scopeKey, DOMAIN_TTL_MS)
     // 合并全局视图（profile patch 层 server 注册在全局 realm，不在 agent scope）

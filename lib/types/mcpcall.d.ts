@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader';
 import type { Catalog } from './catalog';
 import type { PresetMcpRow, PresetMcpClientConfig } from './preset-mcp';
+import type { ToolSchema } from './shared-types';
 /**
  * 中间层两个模型工具的注册名。
  *
@@ -117,11 +118,7 @@ export interface McpControlCtx {
      * 与 `collectInventory` 的区别：采集口径由调用方决定（命中视图的 scope），
      * 本函数只负责过滤 + 落盘。
      */
-    storeInventory?(serverName: string, schemas: ReadonlyArray<{
-        name?: unknown;
-        description?: unknown;
-        parameters?: unknown;
-    }>): Promise<{
+    storeInventory?(serverName: string, schemas: ReadonlyArray<ToolSchema>): Promise<{
         tools: number;
         joined: boolean;
     } | null>;
