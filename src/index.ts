@@ -244,12 +244,16 @@ async function phase2UnmountServer(serverName: string): Promise<void> {
   if (dispose === undefined) return
   const epoch = phase2Epoch
   phase2Mounted.delete(serverName)
+  // 复审 WARN：dispose 一开始就 park —— 卸载窗口内 driver 退避 tick / agent/created 的 mountAll 不得重挂它；
+  // dispose 失败则撤销 park，让对账继续重试。迟到的旧代卸载不标记新代（phase2Clear 已清 parked）。
+  phase2Parked.add(serverName)
   const task: Promise<void> = (async () => {
     try {
       await dispose()
+    } catch (error) {
+      if (epoch === phase2Epoch) phase2Parked.delete(serverName)
+      throw error
     } finally {
-      // 仅当仍是同一代时才标记 parked（迟到的旧代卸载不得影响新代）；成功后 mount-all 不再自动重挂它。
-      if (epoch === phase2Epoch) phase2Parked.add(serverName)
       // 卸载期间同一 server 的新卸载请求直接复用本 task（见上 existing 分支），故这里可无条件删自己的登记。
       phase2Unmounting.delete(serverName)
     }
@@ -832,10 +836,12 @@ function mountAllManagedServers(ctx: Context, mountCtx: Context, onError?: (name
     }
   } catch { /* list 不可用：按普通注册路径走，重名由 register 报错 */ }
   for (const [name, entry] of specs) {
+    if (managedByOther.has(name)) continue
+    // 复审 WARN：先刷新挂载配置缓存 —— parked 期间 mount-all 跳过重挂，但配置改动仍应进入缓存，
+    // 供下次按需重挂/关闭开关恢复时使用（旧顺序把 set 放在 skip 之后会一直用旧 config）。
+    phase2Configs.set(name, entry)
     // 审查 B1：闲置回收器 park 掉的 server 不再由对账/新 agent 自动重挂（等按需调用或关闭开关）。
     if (phase2Mounted.has(name) || phase2Pending.has(name) || phase2Parked.has(name)) continue
-    if (managedByOther.has(name)) continue
-    phase2Configs.set(name, entry)
     void phase2MountServer(name).catch((error) => reportError(name, error))
   }
 }
