@@ -2,6 +2,14 @@
 
 > 本文件由 README.md「📋 变更日志」章节迁出（2026-10-19 README 重构），历史条目原样保留。
 
+## 0.9.0（2026-12-25）— 首个语义甲正式版：代码质量批次 + 闲置卸载
+
+- 🎉 **语义甲（DSH 0.3.0 官方 API 全接管）首次正式发布**：GitHub `main` 与 npm `latest` 升级到本版本；官方 mcpManager 常驻托管、tools.restrict 真隐藏、dsh_mcp_search / dsh_mcp_call 渐进披露与直派成为默认产品形态。
+- 🧹 **代码质量清理批次**：删除死代码与陈旧导出；拆分 `src/index.ts` 大函数（挂载/驱动/应用器/预设行缓存）与 `src/routes.ts` 路由工厂；统一状态严格读取与错误上报。
+- 🛡 **L2 修复批次**：修复令牌负缓存/401 自愈、toolToggle 陈旧闭包、写队列版本化（失败不谎报成功）、网关读意图失败 fail-closed、project-mcp 换代竞态、/config 无变化不重挂、模型目录迟到结果不覆盖新结果、search top-K 前置过滤、预设解析边界与 flow 键引号等；每项带回归测试。
+- ⏰ **Phase2 闲置卸载（opt-in，默认关闭）**：新增前端「高级 → 闲置卸载（Phase2）」开关（role=switch，`POST /config {idleUnload}` 热启停，状态持久化 `state.config.idleUnload`）；开启后启动仍全量连接各 MCP 做探活并采集工具目录，空闲超过 `keepAliveMs`（默认 30s）的 server（含从未被调用过的）从 mcpManager 卸载以释放内存；catalog 保留，下次 `dsh_mcp_call` 自动重挂。修复回收后被 mount driver/agent-created 重挂（`phase2Parked`）、并发重挂竞态与关闭开关后恢复全部常驻。
+- 🧪 **验证**：typecheck / build / verify / selftest:mcp(125) / rowconfig / pending(6) / inner / state / idle 全绿；隔离 A/B 与独立审查 PASS；隔离与实机计时 soak 均通过（开启→空闲回收 280→0 tools→保持→关闭恢复 280 tools/8 connected）。
+
 ## 0.8.2（未发布）— 面板 UI 现代化 + 实时运行态
 
 - 🎨 **界面重塑**：对齐 DSH 宿主视觉，采用单一钴蓝强调色、留白与 14–16px 圆角、轻边框/阴影、等宽技术标识；顶部四张实时指标卡（运行状态 / 可用工具 / 模型暴露方式 / 模型直连声明数）。

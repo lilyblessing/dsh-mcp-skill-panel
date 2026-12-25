@@ -7,7 +7,7 @@
 Resident MCP servers · Progressive tool discovery · Stable model-facing tools
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-0.8.2%20%C2%B7%20unreleased-orange)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0-blue)](./CHANGELOG.md)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.x-4176e6)](https://github.com/deepseek-ai/deepseek-harness)
 
 [English](./README.en.md) · [简体中文](./README.md)
@@ -54,30 +54,32 @@ User asks a question
 
 | | |
 | --- | --- |
-| Branch | `feat/0.3.0-semantic-a` · **0.8.2 unreleased** |
+| Branch | `main` · **0.9.0 released** |
 | Target host | DeepSeek Harness **0.3.0-rc.x** (requires official `mcpManager` and `tools.restrict`) |
 | Live verification | DSH `0.3.0-rc.5` Web on Windows, Node `v26.13.1`, real profile with 9 MCP servers / 308 tools |
 | Node requirement | `>=22.19` |
 | License | MIT |
 
 > [!IMPORTANT]
-> This is an **unreleased development version**. GitHub `main` and npm `latest` are still the old `0.6.0` architecture (manual server toggles and optional middle layer). They do **not** include the behavior, live status or UI documented here. Try the feature branch explicitly below; wait for a stable release for production.
+> **0.9.0 is released.** GitHub `main` and npm `latest` now ship the Semantic A version (0.9.0). The older `0.6.0` line uses the legacy architecture (manual server toggles and optional middle layer) and does not include the behavior, live status or UI documented here. Upgrade with the npm command below.
 
 ## Install
 
-### Git feature branch (recommended for early testing)
+### Install from npm (recommended)
+
+```sh
+dsh plugin --profile web add dsh-mcp-skill-panel@0.9.0
+```
+
+**Restart `dsh web`** after installing or upgrading.
+
+### Install from Git
 
 Built `lib/` artifacts are committed, so no build is required inside the profile:
 
 ```sh
-dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#feat/0.3.0-semantic-a"
+dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#v0.9.0"
 ```
-
-**Restart `dsh web`** after installing or upgrading. If this Git source was already installed, `pnpm update dsh-mcp-skill-panel` or reinstall the ref before restarting — `pnpm add` does not re-resolve a Git branch for an existing spec.
-
-### npm
-
-**Do not install from npm expecting 0.8.2.** npm `latest` is still `0.6.0` and lacks Semantic A. This section will be updated when this branch is released.
 
 ### Local development / link install
 
@@ -131,7 +133,7 @@ The deploy script copies the build outside the repository and links host `@deeps
 
 ## Semantic A in one table
 
-| Concern | Old architecture (≤0.7.x / npm 0.6.0) | This branch 0.8.2 |
+| Concern | Old architecture (≤0.7.x / npm 0.6.0) | 0.9.0 (Semantic A) |
 | --- | --- | --- |
 | Connection lifecycle | loader `entry.update` toggled servers manually | official `ctx.mcpManager` keeps them resident |
 | Visibility | custom assembly filters / SDK masking / guards | official per-agent `tools.restrict({ deny })` |
@@ -166,17 +168,17 @@ Old Host fields `autoManage`, `middleLayerHides` and `applyMode` are accepted on
 
 <details><summary><b>Hiding and dispatch</b></summary>
 
-- Semantic A requires `ctx.mcpManager` and `ctx.tools.restrict` from DSH 0.3.0-rc.x. Older hosts must stay on the old main/npm line.
+- Semantic A requires `ctx.mcpManager` and `ctx.tools.restrict` from DSH 0.3.0-rc.x. Older hosts should stay on the legacy 0.6.0 line.
 - Official `restrict` does not hide tools dynamically registered in an agent's own scope. This plugin does not use native on-demand declarations for managed servers; they are registered under the manager and covered by one deny baseline.
 - Agentless `ctx.tools.execute` is the execution channel used by `dsh_mcp_call`. Model visibility and tool reachability are separate.
 - Tool-level disabling is preserved and affects the effective searchable/callable catalog.
 
 </details>
 
-<details><summary><b>What was not soak-tested</b></summary>
+<details><summary><b>Verification scope and caveats</b></summary>
 
 - Verified live: resumed-agent hiding, nine managed servers, search→dispatch, catalog pruning after removing exa/mimo-image, dark theme and live status cards.
-- Phase2 idle unload is opt-in, off by default, and has **not** had a long timed soak; avoid enabling it in critical environments.
+- Phase2 idle unload (off by default; switch under Advanced → Idle unload (Phase2)): startup still connects every MCP server once for probing; servers idle longer than `keepAliveMs` (default 30s), including never-called ones, are reaped from mcpManager to free memory. The catalog is kept and the next `dsh_mcp_call` re-mounts on demand (cold-start latency); turning the switch off unparks and restores all resident servers. Isolated and live timed soak passed (drain → stay parked → off → remount).
 - Latency figures are one-machine samples, not a performance promise.
 
 </details>

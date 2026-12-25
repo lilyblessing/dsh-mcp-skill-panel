@@ -7,7 +7,7 @@
 MCP 常驻托管 · 工具按需发现 · 上下文稳定可控
 
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/version-0.8.2%20%C2%B7%20unreleased-orange)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0-blue)](./CHANGELOG.md)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.x-4176e6)](https://github.com/deepseek-ai/deepseek-harness)
 [![Topic](https://img.shields.io/badge/topic-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 
@@ -59,30 +59,32 @@ dsh_mcp_call(server, tool, arguments) ──▶ 插件服务端直派 ──▶ 
 
 | | |
 | --- | --- |
-| 当前分支 | `feat/0.3.0-semantic-a` · 版本 **0.8.2（未发布）** |
+| 当前分支 | `main` · 版本 **0.9.0（已发布）** |
 | 目标宿主 | DeepSeek Harness **0.3.0-rc.x**（语义甲依赖官方 `mcpManager` / `tools.restrict`） |
 | 实机验证 | DSH `0.3.0-rc.5` Web、Windows、Node `v26.13.1`、真实 profile 9 个 MCP / 308 工具 |
 | Node 要求 | `>=22.19`（见 `package.json`） |
 | 许可证 | MIT |
 
 > [!IMPORTANT]
-> 这是 **尚未发布的开发版**。GitHub `main` 与 npm 上的最新版本仍为旧架构（`0.6.0` 系列），它们仍描述“手动启停 server / 可选中间层”，**不包含**本文的语义甲行为、实时状态或新 UI。尝鲜请显式安装下面的特性分支；生产环境请等正式版或自行评估。
+> **0.9.0 已正式发布**：GitHub `main` 与 npm `latest` 均为语义甲版本（0.9.0）。此前的 `0.6.0` 是旧架构（手动启停 server / 可选中间层），不包含本文的语义甲行为、实时状态或新 UI；从旧版本升级请用下面的 npm 安装/升级方式。
 
 ## 安装
 
-### 从 Git 特性分支安装（当前推荐给尝鲜用户）
+### 从 npm 安装（当前推荐）
+
+```sh
+dsh plugin --profile web add dsh-mcp-skill-panel@0.9.0
+```
+
+安装或升级后 **重启 `dsh web`** 使 Host / Client 新模块生效。
+
+### 从 Git 安装
 
 插件仓库已提交构建产物 `lib/`，从 Git 安装无需在 profile 里自行编译：
 
 ```sh
-dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#feat/0.3.0-semantic-a"
+dsh plugin --profile web add "github:lilyblessing/dsh-mcp-skill-panel#v0.9.0"
 ```
-
-安装或升级后 **重启 `dsh web`** 使 Host / Client 新模块生效。若之前以同一 Git 源安装过，`pnpm add` 不会自动重解析分支，使用 `pnpm update dsh-mcp-skill-panel` 或重新安装后再重启。
-
-### npm
-
-**当前不要从 npm 安装来获取 0.8.2。** npm `latest` 仍是旧版 `0.6.0`，没有 0.3.0 语义甲实现；本分支发布正式版后本节会更新。
 
 ### 本地开发 / Link 形态
 
@@ -143,7 +145,7 @@ node scripts/deploy-link.mjs
 
 ## 语义甲：与旧版的关键区别
 
-| 维度 | 旧架构（≤0.7.x / npm 0.6.0） | 本分支 0.8.2 |
+| 维度 | 旧架构（≤0.7.x / npm 0.6.0） | 0.9.0（语义甲） |
 | --- | --- | --- |
 | 连接管理 | 面板通过 loader entry.update 手动启停 MCP | 官方 `ctx.mcpManager` 常驻托管 |
 | 模型可见性 | 插件自造装配过滤 / SDK 段遮蔽 / 直调守卫 | 官方 `tools.restrict({ deny })` 每 agent 真隐藏 |
@@ -180,7 +182,7 @@ Host 侧旧的 `autoManage`、`middleLayerHides`、`applyMode` 字段为兼容�
 <details>
 <summary><b>隐藏与直派的边界</b></summary>
 
-- 语义甲要求宿主提供官方 `ctx.mcpManager` 与 `ctx.tools.restrict`；旧于 0.3.0-rc 的 DSH 不支持本分支，请使用 main / npm 0.6.0 的旧文档。
+- 语义甲要求宿主提供官方 `ctx.mcpManager` 与 `ctx.tools.restrict`；旧于 0.3.0-rc 的 DSH 不支持本分支，请改用支持旧架构的 0.6.0 文档/版本。
 - 官方限制：`restrict` 不隐藏 agent 自己作用域里动态加载的工具。本插件不使用官方 on-demand 工具表，所有托管 MCP 由 manager 注册并在统一 deny 基线内。
 - 全局无 agent 的 `ctx.tools.execute` 仍可到达工具本体，这正是 `dsh_mcp_call` 的派发通道；模型可见与可调用是两个不同层面。
 - 工具级禁用仍然保留：被禁用的工具不会出现在可检索/可调用的有效目录里。
@@ -188,10 +190,10 @@ Host 侧旧的 `autoManage`、`middleLayerHides`、`applyMode` 字段为兼容�
 </details>
 
 <details>
-<summary><b>验证范围与未做 soak 的项</b></summary>
+<summary><b>验证范围与注意事项</b></summary>
 
 - 已实机验证：恢复旧会话隐藏、9 个 MCP 托管、搜索→直派闭环、exa/mimo-image 移除后目录裁剪、暗色主题与实时状态显示。
-- Phase2 闲置卸载是 opt-in 实验路径，默认关闭，**本版没有做长期计时 soak**，不建议在关键环境启用。
+- Phase2 闲置卸载（默认关闭，面板「高级 → 闲置卸载（Phase2）」开关）：开启后启动仍全量连接探活；空闲超过 `keepAliveMs`（默认 30s）的 server（含从未被调用过的）由 reaper 从 mcpManager 卸载以释放内存，catalog 保留，下次 `dsh_mcp_call` 按需重挂（有冷启动延迟）；关闭开关会解除 park 并恢复全部常驻。已完成隔离 + 实机计时 soak（卸载→保持→关闭恢复）；换取内存的代价是闲置期后首次调用需重连。
 - 实测工具延迟随机器与 MCP 后端而异；表中毫秒数只是同机样例，不是性能承诺。
 
 </details>
