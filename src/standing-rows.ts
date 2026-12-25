@@ -156,6 +156,13 @@ export function presetScopeKeys(): object[] {
   return out
 }
 
+/** 遍历 standing 挂载树里的全部 entry（查询时可注入已取出的 mounts）。 */
+function* standingEntries(mounts: StandingMount[] = presetMounts()): Generator<Entry> {
+  for (const mount of mounts) {
+    for (const entry of safeEntries(mount.tree)) yield entry
+  }
+}
+
 /**
  * 在 standing 树里按 serverName 找 MCP 行。先遍历 `livePresetMounts()`；
  * 无挂载且给了 agentCtx 时再用 `standingMountFor(agentCtx)` 兜一次
@@ -179,11 +186,9 @@ export function findStandingEntryByServer(serverName: string, agentCtx?: Context
       if (tree && typeof tree.entries === 'function') mounts.push({ presetId: gen?.mount?.presetId, tree })
     } catch { /* 未 join preset 的 agentCtx → 忽略 */ }
   }
-  for (const mount of mounts) {
-    for (const entry of safeEntries(mount.tree)) {
-      if (!isMcpEntry(entry)) continue
-      if (serverNameOf(entry) === serverName) return entry
-    }
+  for (const entry of standingEntries(mounts)) {
+    if (!isMcpEntry(entry)) continue
+    if (serverNameOf(entry) === serverName) return entry
   }
   return undefined
 }
@@ -198,10 +203,8 @@ export function findStandingEntryByServer(serverName: string, agentCtx?: Context
  */
 export function findStandingEntryById(entryId: string): Entry | undefined {
   if (entryId.length === 0) return undefined
-  for (const mount of presetMounts()) {
-    for (const entry of safeEntries(mount.tree)) {
-      if (String(entry.id) === entryId || String(entry.options.id) === entryId) return entry
-    }
+  for (const entry of standingEntries()) {
+    if (String(entry.id) === entryId || String(entry.options.id) === entryId) return entry
   }
   return undefined
 }
@@ -209,11 +212,9 @@ export function findStandingEntryById(entryId: string): Entry | undefined {
 /** 全部 standing MCP 行（可见性层用：需同时覆盖 open 与 closed 两种行）。 */
 export function standingMcpEntries(): Entry[] {
   const out: Entry[] = []
-  for (const mount of presetMounts()) {
-    for (const entry of safeEntries(mount.tree)) {
-      if (!isMcpEntry(entry)) continue
-      out.push(entry)
-    }
+  for (const entry of standingEntries()) {
+    if (!isMcpEntry(entry)) continue
+    out.push(entry)
   }
   diag = { ...diag, lastRowCount: out.length }
   return out
@@ -251,7 +252,8 @@ export function installedMcpRows(): InstalledMcpRow[] {
 }
 
 /** entries() 迭代器防御：挂载途中树可能重建，抛错时按空树处理并记诊断。 */
-function safeEntries(tree: StandingTree | undefined): Entry[] {  if (!tree) return []
+function safeEntries(tree: StandingTree | undefined): Entry[] {
+  if (!tree) return []
   try {
     const it = tree.entries()
     return Array.isArray(it) ? it : [...it]

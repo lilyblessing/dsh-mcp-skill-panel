@@ -50,6 +50,14 @@ export function computeAgentDeny(
   return tools.getAll(undefined).map((t) => t.name).filter((n) => opts.isHidden(n, gate, visibility))
 }
 
+/** 对单个 agent 施加 deny（空名单不调用 restrict；返回精确 disposer 与名单）。 */
+function restrictAgent(agent: Agent, deny: string[]): { dispose: () => void; deny: string[] } {
+  if (deny.length === 0) return { dispose: () => {}, deny }
+  const agentTools = agent.ctx.tools as unknown as ToolsLike
+  const dispose = agentTools.restrict({ deny })
+  return { dispose: typeof dispose === 'function' ? dispose : () => {}, deny }
+}
+
 /**
  * 对单个真实 agent 施加隐藏；返回精确 disposer 与本次 deny 名单。
  * deny 为空时不调用 restrict（官方对空 filter 直接 throw），返回 no-op disposer。
@@ -59,11 +67,7 @@ export function applyAgentHide(
   agent: Agent,
   opts: AgentHideOptions,
 ): { dispose: () => void; deny: string[] } {
-  const deny = computeAgentDeny(ctx, opts, agent)
-  if (deny.length === 0) return { dispose: () => {}, deny }
-  const tools = agent.ctx.tools as unknown as ToolsLike
-  const dispose = tools.restrict({ deny })
-  return { dispose: typeof dispose === 'function' ? dispose : () => {}, deny }
+  return restrictAgent(agent, computeAgentDeny(ctx, opts, agent))
 }
 
 /**
@@ -99,7 +103,7 @@ export function installAgentRestrictHide(ctx: Context, opts: AgentHideOptions): 
       try { prev.dispose() } catch { /* 旧限制撤销失败也继续尝试施加新名单 */ }
     }
     if (nextDeny.length === 0) return
-    try { entries.set(agent, applyAgentHide(ctx, agent, opts)) } catch { /* 下一轮变化会重建 */ }
+    try { entries.set(agent, restrictAgent(agent, nextDeny)) } catch { /* 下一轮变化会重建 */ }
   }
 
   const drain = (): void => {

@@ -133,11 +133,16 @@ export async function scanWorkspaceMcp(root: string, warn?: (message: string) =>
 
 /* ── 挂载 / 卸载 ──────────────────────────────────────────────────────── */
 
-/** 工作空间根的稳定 id 前缀（djb2 hash，避免跨工作空间 entry id 冲突）。 */
-function projectIdPrefix(root: string): string {
+/** djb2 工作空间根哈希（8 位 hex）。 */
+function pathHash(root: string): string {
   let hash = 5381
   for (let i = 0; i < root.length; i += 1) hash = ((hash << 5) + hash + root.charCodeAt(i)) >>> 0
-  return `projmcp-${hash.toString(16).padStart(8, '0')}`
+  return hash.toString(16).padStart(8, '0')
+}
+
+/** 工作空间根的稳定 id 前缀（djb2 hash，避免跨工作空间 entry id 冲突）。 */
+function projectIdPrefix(root: string): string {
+  return `projmcp-${pathHash(root)}`
 }
 
 /**
@@ -153,10 +158,7 @@ function projectIdPrefix(root: string): string {
  * 原名超过 23 字符时截断尾部（保留头部可读性），总长收敛到 ≤32。
  */
 export function projectServerName(root: string, name: string): string {
-  let hash = 5381
-  for (let i = 0; i < root.length; i += 1) hash = ((hash << 5) + hash + root.charCodeAt(i)) >>> 0
-  const suffix = `${hash.toString(16).padStart(8, '0')}`
-  return `${name.slice(0, 23)}-${suffix}`
+  return `${name.slice(0, 23)}-${pathHash(root)}`
 }
 
 /** 对比配置变化（loader.update 的 diff 需要；JSON 序列化足够判等）。 */

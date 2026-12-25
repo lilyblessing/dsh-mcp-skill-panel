@@ -508,8 +508,12 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
     const schemas = await resolveScopeSchemas(ctx, caches)
     runtime.diag.lastSchemasTotal = schemas.length
     let mcpTools = 0
+    const activeServers = new Set<string>()
     for (const schema of schemas) {
-      if (String(schema.name ?? '').startsWith('mcp__')) mcpTools += 1
+      const name = String(schema?.name ?? '')
+      if (name.startsWith('mcp__')) mcpTools += 1
+      const serverName = serverOfMcp(name)
+      if (serverName !== null) activeServers.add(serverName)
     }
     runtime.diag.lastMcpTools = mcpTools
     runtime.diag.lastScope = mcpTools > 0
@@ -520,11 +524,6 @@ async function snapshotEnabled(ctx: Context, runtime: CatalogRuntime, caches: Do
     // 语义甲：catalog 只认真实注册出来的工具，不再用「行是否 disabled」决定采不采。
     // 已挂载 server 的工具名是命名空间的唯一可靠事实源；disabled 行由 mount-all 常驻后
     // 同样会出现在 schemas 中。按 mcp__<server>__ 前缀反推 server，避免行枚举不完整时漏采。
-    const activeServers = new Set<string>()
-    for (const schema of schemas) {
-      const serverName = serverOfMcp(String(schema?.name ?? ''))
-      if (serverName !== null) activeServers.add(serverName)
-    }
     for (const serverName of activeServers) {
       let tools: CatalogEntry[]
       try {
@@ -616,6 +615,12 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
       return undefined
     }
   }
+  const commitSnapshot = (serverName: string, tools: CatalogEntry[]): { tools: number; joined: boolean } => {
+    runtime.catalog = { ...runtime.catalog, [serverName]: { tools, fetchedAt: Date.now(), source: 'live' as const } }
+    runtime.dirty = true
+    void persistCatalog(() => ctx, runtime)
+    return { tools: tools.length, joined: false }
+  }
   runtime.runtimeStatus = () => readMcpRuntimeStatus(ctx)
   return {
     keepAliveMs: config.keepAliveMs ?? 30_000,
@@ -677,11 +682,7 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
       const schemas = await resolveScopeSchemas(ctx, caches)
       const tools = snapshotFromSchemas(schemas, serverName)
       if (tools.length === 0) return null
-      const next = { ...runtime.catalog, [serverName]: { tools, fetchedAt: Date.now(), source: 'live' as const } }
-      runtime.catalog = next
-      runtime.dirty = true
-      void persistCatalog(() => ctx, runtime)
-      return { tools: tools.length, joined: false }
+      return commitSnapshot(serverName, tools)
     },
 
     /** 已安装 MCP server 清单（preset standing ∪ host loader）：enabled=配置开关，open=真实常驻挂载态。 */
@@ -725,10 +726,7 @@ function buildMcpControl(ctx: Context, runtime: CatalogRuntime, config: Config, 
     storeInventory: async (serverName, schemas) => {
       const tools = snapshotFromSchemas(schemas, serverName)
       if (tools.length === 0) return null
-      runtime.catalog = { ...runtime.catalog, [serverName]: { tools, fetchedAt: Date.now(), source: 'live' as const } }
-      runtime.dirty = true
-      void persistCatalog(() => ctx, runtime)
-      return { tools: tools.length, joined: false }
+      return commitSnapshot(serverName, tools)
     },
   }
 }
@@ -1075,10 +1073,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           if (phase2Mounted.has(name) || phase2Pending.has(name)) continue
           if (managedByOther.has(name)) continue
           phase2Configs.set(name, entry)
-          void phase2MountServer(name).catch((error) => {
-            if (onError) onError(name, error)
-            else ctx.logger.warn?.(`mcp-skill-panel: mount "${name}" failed: ${messageOf(error)}`)
-          })
+          void phase2MountServer(name).catch((error) => reportError(name, error))
         }
       }
       // 统一的挂载世代清理：旧 AutoManage 重配 / 插件卸载 / 热重载都会走这里。
