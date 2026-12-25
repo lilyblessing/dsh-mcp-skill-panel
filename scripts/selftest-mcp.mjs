@@ -1,12 +1,13 @@
 // 临时 Node 自测：验证 MCP 中间层控制的纯逻辑（构建产物 lib/*.js）。
 // eslint-disable-next-line no-console
 // 用法：node scripts/selftest-mcp.mjs （在包根目录运行）
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
+import { installHostClosure } from './lib/host-closure.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -20,53 +21,7 @@ async function withTempDir(prefix, run) {
   }
 }
 
-/* ── 宿主闭包回填（P0-3）─────────────────────────────────────────────────────
- * lib/index.js → @deepseek-ai/dsh-agent-preset-registry 的 **peerDependencies** 里有三个
- * 本仓 devDependencies 未列、npm 安装也不会装的真实包：
- *   @deepseek-ai/dsh-home-paths / @deepseek-ai/cordis-plugin-include / @deepseek-ai/dsh-atomic-write
- * 缺它们时 import lib/index.js 直接 ERR_MODULE_NOT_FOUND → 全部断言零执行（本次修复的故障现场）。
- * 三个里只有 dsh-home-paths 是纯路径解析（可以零依赖等价），另两个是宿主真逻辑包 ——
- * 拿等价实现顶替等于自我欺骗，故改为**回填宿主真闭包**，口径与 scripts/deploy-link.mjs 一致
- * （默认 ~/.dsh/profiles/web/node_modules/@deepseek-ai，可用 DSH_HOST_SCOPE 覆盖）。
- * 只在本地解析失败时回填，故装机/完整安装环境下本段完全不介入。
- */
-const HOST_SCOPE = (process.env.DSH_HOST_SCOPE ?? 'C:/Users/lily/.dsh/profiles/web/node_modules/@deepseek-ai').replace(/\\/g, '/')
-const hostFilled = []
-let hostScopeUsable = false
-if (existsSync(HOST_SCOPE)) {
-  const { createRequire, registerHooks } = await import('node:module')
-  if (typeof registerHooks === 'function') {
-    const hostRequire = createRequire(join(dirname(HOST_SCOPE), '__host_basis__.js'))
-    registerHooks({
-      resolve(specifier, context, nextResolve) {
-        try {
-          return nextResolve(specifier, context)
-        } catch (error) {
-          if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.startsWith('@deepseek-ai/')) throw error
-          const resolved = hostRequire.resolve(specifier)
-          hostFilled.push(specifier)
-          return { url: pathToFileURL(resolved).href, shortCircuit: true }
-        }
-      },
-    })
-    hostScopeUsable = true
-  }
-}
-
-/** 宿主闭包不完整时硬失败：打印缺什么 + 怎么修，绝不静默跳过断言。 */
-const loadHostDependent = async (url, label) => {
-  try {
-    return await import(url)
-  } catch (error) {
-    console.error('FATAL: 宿主闭包不完整，无法加载构建产物 —— 拒绝静默跳过（断言不执行即不算通过）。')
-    console.error(`       产物：${label}`)
-    console.error(`       原因：${error && error.message ? error.message : String(error)}`)
-    console.error(`       宿主闭包：DSH_HOST_SCOPE=${HOST_SCOPE}（存在=${existsSync(HOST_SCOPE)}${existsSync(HOST_SCOPE) && !hostScopeUsable ? '，但当前 Node 无 module.registerHooks → 无法回填' : ''}）`)
-    console.error('       修法：把缺失的 @deepseek-ai/* 宿主 peer 装进 devDependencies（并同步 package-lock.json），')
-    console.error('             或用 DSH_HOST_SCOPE 指向宿主真闭包（装机侧 profiles/web/node_modules/@deepseek-ai）。')
-    process.exit(1)
-  }
-}
+const { HOST_SCOPE, hostFilled, loadHostDependent } = await installHostClosure()
 
 const catalog = await import(pathToFileURL(join(root, 'lib', 'catalog.js')).href)
 const index = await loadHostDependent(pathToFileURL(join(root, 'lib', 'index.js')).href, 'lib/index.js')
