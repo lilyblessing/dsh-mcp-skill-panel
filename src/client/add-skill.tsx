@@ -5,7 +5,7 @@
  * 指令栏自适应高度：随内容增长，超过上限出滚动条。
  * 全部逻辑（token / 解析 / 提交）在本组件内部，views.tsx 只挂按钮与弹窗。
  */
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { messageOf } from '../util'
 import { fetchPanelToken, tokenHeaders } from './http'
 
@@ -264,13 +264,14 @@ export function AddSkillModal(props: Props): React.ReactElement {
     el.style.height = `${Math.min(el.scrollHeight, BODY_MAX_HEIGHT)}px`
   }, [])
 
-  const onChangeBody = useCallback(
-    (value: string) => {
-      setBody(value)
-      autoResize()
-    },
-    [autoResize],
-  )
+  // 在 DOM 提交后量高（F-obs4）：旧实现在 setBody 后同步调 autoResize，量到的还是旧内容高度。
+  // 首挂载跳过，保持初始 rows 高度不变；之后输入或文件预填引起 body 变化都会重算。
+  const resizedBody = useRef(body)
+  useLayoutEffect(() => {
+    if (resizedBody.current === body) return
+    resizedBody.current = body
+    autoResize()
+  }, [body, autoResize])
 
   /** 上传 .md：原生解析 frontmatter 预填名字/描述，其余进指令栏。 */
   const onFile = useCallback(
@@ -284,8 +285,6 @@ export function AddSkillModal(props: Props): React.ReactElement {
           if (parsed.description) setDescription(parsed.description)
           setBody(parsed.body)
           setResult(null)
-          // 等状态写入后重算高度
-          requestAnimationFrame(autoResize)
         })
         .catch((error: unknown) => {
           setResult({ ok: false, text: t('ri.addSkillError', { error: messageOf(error) }) })
@@ -398,7 +397,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           <textarea
             ref={bodyRef}
             value={body}
-            onChange={(event) => onChangeBody(event.target.value)}
+            onChange={(event) => setBody(event.target.value)}
             placeholder={t('ri.addSkillBodyPh')}
             style={{ ...C.textarea, ...C.bodyTextarea }}
             spellCheck={false}

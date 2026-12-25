@@ -27,6 +27,14 @@ interface Props {
   useSessions?: (selector: (state: { current?: unknown }) => unknown) => unknown
 }
 
+/** 去掉 MCP 工具注册前缀 mcp__<server>__ 用于展示：serverName 允许含下划线，故按首个 `__` 切分（与 host serverOfMcp 同规则）。 */
+function toolDisplayName(name: string): string {
+  if (!name.startsWith('mcp__')) return name
+  const rest = name.slice('mcp__'.length)
+  const at = rest.indexOf('__')
+  return at < 0 ? name : rest.slice(at + 2)
+}
+
 const C = {
   stats: {
     display: 'flex',
@@ -1301,7 +1309,7 @@ function McpPanel(props: {
                                 >
                                   {toolToggleLabel(tBusy, tool.disabled, t)}
                                 </button>
-                                <span className="ri-toolName" style={C.toolName}>{tool.name.replace(/^mcp__[^_]+__/, '')}</span>
+                                <span className="ri-toolName" style={C.toolName}>{toolDisplayName(tool.name)}</span>
                                 <span className="ri-toolDesc" style={C.toolDesc}>{tool.description || '—'}</span>
                               </div>
                             )
@@ -1377,6 +1385,8 @@ function RowConfigModal(props: {
   const [timeoutMs, setTimeoutMs] = useState('')
   const [failOnStartup, setFailOnStartup] = useState('')
   const [liveMissingCwd, setLiveMissingCwd] = useState(false)
+  // F-obs6：GET 成功前不可保存 —— 加载失败时表单字段还停在默认空值，保存会把空配置回写。
+  const [loaded, setLoaded] = useState(false)
 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => tokenHeaders(await ensureToolToken()), [])
 
@@ -1404,6 +1414,10 @@ function RowConfigModal(props: {
 
   useEffect(() => {
     let cancelled = false
+    setLoading(true)
+    setLoaded(false)
+    setErr(null)
+    setNote(null)
     void (async () => {
       try {
         const headers = await authHeaders()
@@ -1412,6 +1426,7 @@ function RowConfigModal(props: {
         if (!body.ok) throw new Error(body.error ?? 'load failed')
         if (cancelled) return
         applyConfig(body.config ?? {})
+        setLoaded(true)
       } catch (e: unknown) {
         if (!cancelled) setErr(messageOf(e))
       } finally {
@@ -1517,7 +1532,7 @@ function RowConfigModal(props: {
         {loading && <div style={C.empty}>{t('ri.loading')}</div>}
         {err && <div style={C.error}>{err}</div>}
         {note && <div style={C.hint}>{note}</div>}
-        {!loading && (
+        {!loading && loaded && (
           <>
             {liveMissingCwd && <div style={C.hint}>{t('ri.cfgMissingCwdHint')}</div>}
             {applyMode === 'next-session' && <div style={C.hint}>{t('ri.cfgNextSessionHint')}</div>}
@@ -1538,7 +1553,7 @@ function RowConfigModal(props: {
             {field(t('ri.cfgTimeout'), timeoutMs, setTimeoutMs, '60000')}
             {field(t('ri.cfgFailOnStartup'), failOnStartup, setFailOnStartup, 'true | false')}
             <div style={C.cardTop}>
-              <button type="button" style={{ ...C.toggle(false), ...(saving ? C.toggleDisabled : {}) }} disabled={saving} onClick={() => void save()}>
+              <button type="button" style={{ ...C.toggle(false), ...(saving || !loaded ? C.toggleDisabled : {}) }} disabled={saving || !loaded} onClick={() => void save()}>
                 {saving ? t('ri.pending') : t('ri.cfgSave')}
               </button>
             </div>
