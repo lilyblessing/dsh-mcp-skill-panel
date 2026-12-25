@@ -49,6 +49,10 @@ export type PresetMcpRowInfo = PresetMcpRow;
 export interface McpControlCtx {
     /** 空闲回收窗口（ms）。 */
     keepAliveMs: number;
+    /** 语义甲 Phase2（opt-in）：调用前重挂已卸载的 server；缺省=no-op。 */
+    mountServer?(serverName: string): Promise<void>;
+    /** 语义甲 Phase2（opt-in）：闲置卸载（dispose）；缺省=no-op。 */
+    unmountServer?(serverName: string): Promise<void>;
     /** mcp_search 缺省 top-K。 */
     searchLimitDefault: number;
     /** mcp_search top-K 上限。 */
@@ -121,10 +125,12 @@ export interface McpControlCtx {
         tools: number;
         joined: boolean;
     } | null>;
-    /** 0.6.0：已安装（配置里存在该行）的 MCP server 清单，含用户关闭的。 */
+    /** 已安装 MCP server 清单（含用户关闭的）：enabled=配置开关，open/mounted=真实常驻挂载态。 */
     installedInventory?(): Array<{
         server: string;
         open: boolean;
+        enabled?: boolean;
+        mounted?: boolean;
     }>;
     /**
      * P3b（G3 / 评审风险 7）：中间层隐藏范围的**当下值**（函数式读取，非快照）。
@@ -163,13 +169,15 @@ export interface McpCallController {
      */
     markUserEnabled(serverName: string): void;
     /** 完整调用流程，返回给模型的文本结果（不会 throw，错误也转文本）。 */
-    call(serverName: string, toolName: string, args: unknown, agent: Agent | undefined, signal: AbortSignal, explicitTimeoutMs?: number): Promise<string>;
+    call(serverName: string, toolName: string, args: unknown, agent: Agent | undefined, signal: AbortSignal, explicitTimeoutMs?: number, origin?: GatewayCallOpts['origin']): Promise<string>;
     /**
      * 网关透传流程（P2，与 call() 同态共享引用计数）：成功返文本，失败 throw
      *（isError→Error cause 保原始 result；超时/abort 原样；禁用/停用/miss 均
      * throw）。供网关 own 层双工具复用；call() 原行为不动。
+     * `origin`（方案 A）：dsh_mcp_call 自身 exec 的 PTC 折叠豁免凭据，透传到
+     * 内层派发；不传 = 面板 UI 路径，行为与现状一致。
      */
-    gateway(serverName: string, toolName: string, args: unknown, agent: Agent | undefined, signal: AbortSignal, explicitTimeoutMs?: number): Promise<string>;
+    gateway(serverName: string, toolName: string, args: unknown, agent: Agent | undefined, signal: AbortSignal, explicitTimeoutMs?: number, origin?: GatewayCallOpts['origin']): Promise<string>;
     /** 启动空闲回收器；返回 disposer。 */
     startIdleReaper(): () => void;
     /** 诊断视图：AI 启用的 server 及其引用计数。 */
@@ -228,6 +236,16 @@ export interface GatewayCallOpts {
     signal: AbortSignal;
     agent: Agent | undefined;
     explicitTimeoutMs?: number;
+    /**
+     * PTC 折叠豁免凭据（方案 A）：来自 dsh_mcp_call 自身执行的 exec
+     * （dsh-tools defineTool 把 registry 铸造的 exec 两参透传给工具 body，
+     * token/rootCallId 必在）。面板 UI 直调不传 → 派发点不加 parent/rootCallId，
+     * 执行输入与现状逐字节一致。registry 对 parent 只做 `!== void 0` 存在性检查。
+     */
+    origin?: {
+        token: unknown;
+        rootCallId?: unknown;
+    };
 }
 export declare function gatewayCall(ctx: Context, control: McpControlCtx, state: GatewayCallState, serverName: string, bareIn: string, args: unknown, opts: GatewayCallOpts): Promise<string>;
 /**
@@ -290,6 +308,22 @@ export declare function reaperDiagnostics(): ReaperDiag & {
  */
 export declare function createMcpCallController(ctx: Context, caches: McpControlCtx): McpCallController;
 /**
+ * mcp_search 空查询的 server 清单（0.6.0 重写为「**已安装**」而非「在跑的」）。
+ *
+ * 关键修复动机（P1 实验实测）：原实现只遍历 catalog，而 catalog 只对**运行过的**
+ * 行采快照 → 用户关掉且从未运行过的 server 既不在 catalog、又不在 loader，
+ * 于是模型**完全不知道它存在**，「关着的 server 可被按需拉起」这条 rc.8 语义落空。
+ *
+ * 现在的数据源是「已安装行（standing 树，含关闭行）∪ catalog ∪ Config.serverSummary」：
+ * - 已安装行给出权威的开关状态（open/closed）；
+ * - 摘要优先取 `serverSummary` 配置，其次 catalog 里第一个工具的描述（截断）；
+ * - 无快照的行显式标注「无工具快照，首次按需调用时会自动拉起采集」。
+ */
+type McpGateView = {
+    on: boolean;
+    hideAll: boolean;
+};
+/**
  * 空查（能力摘要表）的首行文案 —— 必须与本次装配的**实际可见性**同口径（G3）。
  *
  * - `hidesAll=false`（隐藏范围 = 仅手动停用）：手动启用的 server 确实对模型可见，
@@ -303,11 +337,11 @@ export declare function createMcpCallController(ctx: Context, caches: McpControl
  * @param openCount - 其中处于打开（已挂载）状态的数量。
  * @param hidesAll - 中间层隐藏范围是否为 'all'。
  */
-export declare function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean): string;
+export declare function buildSummaryHeader(total: number, openCount: number, hidesAll: boolean, gateActive?: boolean): string;
 /**
  * 注册 mcp_search + mcp_call 两个模型工具。`controller` 必须是调用方持有的唯一
  * 控制层实例（与空闲回收器共享同一引用计数/owner 状态），否则回收与调用不同步。
  * 返回合并 disposer。
  */
-export declare function installMcpControlTools(ctx: Context, control: McpControlCtx, controller: McpCallController): () => void;
+export declare function installMcpControlTools(ctx: Context, control: McpControlCtx, controller: McpCallController, visibilityFor?: (agent: Agent | undefined) => McpGateView): () => void;
 export {};

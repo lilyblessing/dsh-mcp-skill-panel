@@ -18,6 +18,8 @@ interface Props {
   onAdded: () => void
 }
 
+const BODY_MAX_HEIGHT = 340
+
 const C = {
   overlay: {
     position: 'fixed' as const,
@@ -133,7 +135,7 @@ const C = {
     overflowY: 'auto' as const,
     resize: 'none' as const,
     minHeight: 160,
-    maxHeight: 340,
+    maxHeight: BODY_MAX_HEIGHT,
     fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
     whiteSpace: 'pre-wrap' as const,
   },
@@ -255,7 +257,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
     const el = bodyRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 340)}px`
+    el.style.height = `${Math.min(el.scrollHeight, BODY_MAX_HEIGHT)}px`
   }, [])
 
   const onChangeBody = useCallback(

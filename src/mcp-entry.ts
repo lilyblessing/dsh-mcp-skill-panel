@@ -24,7 +24,12 @@ export function isMcpEntry(entry: Entry): boolean {
   )
 }
 
-/** 取 MCP 行的 serverName（config.serverName 缺省回落 entry id）。 */
+/** 官方 dsh-mcp-manager/server 行：由官方 manager 自己注册生命周期，本插件永远不得抢注/代管。 */
+export function isOfficialManagerServerEntry(entry: Entry): boolean {
+  return !entry.options.group && entry.options.name === '@deepseek-ai/dsh-mcp-manager/server'
+}
+
+/** 取 serverName（config.serverName 缺省回落 entry id）。 */
 export function serverNameOf(entry: Entry): string {
   const cfg = entry.options.config as McpEntryConfig | null | undefined
   return String(cfg?.serverName ?? entry.options.id)

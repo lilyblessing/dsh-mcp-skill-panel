@@ -19,6 +19,7 @@ import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { readState, writeState } from './state'
 import { serverOfMcp } from './catalog'
 import { projectServerOwner } from './project-mcp'
+import { rootContext } from './util'
 
 /** 全局禁用：serverName → 禁用的工具全名集合（mcp__<server>__<tool>）。 */
 const disabledTools = new Map<string, Set<string>>()
@@ -89,36 +90,42 @@ export function isToolDisabled(fullName: string, workspace?: string): boolean {
  */
 export async function setToolDisabled(serverName: string, fullName: string, disabled: boolean, persist = true): Promise<void> {
   const owner = projectServerOwner(serverName)
+  applyDisabledInMemory(owner, serverName, [fullName], disabled)
+  if (persist) await persistDisabled(owner, serverName, [fullName], disabled)
+}
+
+/** 写内存禁用表：项目 MCP 写所属工作区的项目表，全局 MCP 写全局表。 */
+function applyDisabledInMemory(owner: string | undefined, serverName: string, names: readonly string[], disabled: boolean): void {
   if (owner !== undefined) {
-    // 项目表：key = 项目所属工作区（与面板一致；忽略传入 workspace，以 owner 为准）
     let perServer = projectDisabledTools.get(owner)
     if (disabled && !perServer) {
       perServer = new Map()
       projectDisabledTools.set(owner, perServer)
     }
     if (perServer) {
-      toggleInSet(perServer, serverName, fullName, disabled)
+      for (const name of names) toggleInSet(perServer, serverName, name, disabled)
       if (perServer.size === 0) projectDisabledTools.delete(owner)
     }
-    if (persist) {
-      const state = await readState()
-      state.projectToolDisabled ??= {}
-      const serverMap = (state.projectToolDisabled[owner] ??= {})
-      toggleInList(serverMap, serverName, fullName, disabled)
-      if (Object.keys(serverMap).length === 0) delete state.projectToolDisabled[owner]
-      await writeState(state)
-    }
-  } else {
-    toggleInSet(disabledTools, serverName, fullName, disabled)
-    if (persist) {
-      const state = await readState()
-      state.toolDisabled ??= {}
-      toggleInList(state.toolDisabled, serverName, fullName, disabled)
-      await writeState(state)
-    }
+    return
   }
+  for (const name of names) toggleInSet(disabledTools, serverName, name, disabled)
 }
 
+/** 持久化禁用表（读-改-写 state.json；项目表空则删所属工作区键）。 */
+async function persistDisabled(owner: string | undefined, serverName: string, names: readonly string[], disabled: boolean): Promise<void> {
+  const state = await readState()
+  if (owner !== undefined) {
+    state.projectToolDisabled ??= {}
+    const serverMap = (state.projectToolDisabled[owner] ??= {})
+    for (const name of names) toggleInList(serverMap, serverName, name, disabled)
+    if (Object.keys(serverMap).length === 0) delete state.projectToolDisabled[owner]
+    await writeState(state)
+    return
+  }
+  state.toolDisabled ??= {}
+  for (const name of names) toggleInList(state.toolDisabled, serverName, name, disabled)
+  await writeState(state)
+}
 /** {@link resolveToolBulkTargets} 的结果：要么给出精确名单，要么给出拒绝原因。 */
 export type ToolBulkTargets = { targets: string[]; ignored: string[] } | { error: string }
 
@@ -184,34 +191,8 @@ export async function setToolsDisabledBulk(
   if (names.length === 0) return 0
   const owner = projectServerOwner(serverName)
   const before = disabledToolsOf(serverName, owner).size
-
-  if (owner !== undefined) {
-    let perServer = projectDisabledTools.get(owner)
-    if (disabled && !perServer) {
-      perServer = new Map()
-      projectDisabledTools.set(owner, perServer)
-    }
-    if (perServer) {
-      for (const name of names) toggleInSet(perServer, serverName, name, disabled)
-      if (perServer.size === 0) projectDisabledTools.delete(owner)
-    }
-    if (persist) {
-      const state = await readState()
-      state.projectToolDisabled ??= {}
-      const serverMap = (state.projectToolDisabled[owner] ??= {})
-      for (const name of names) toggleInList(serverMap, serverName, name, disabled)
-      if (Object.keys(serverMap).length === 0) delete state.projectToolDisabled[owner]
-      await writeState(state)
-    }
-  } else {
-    for (const name of names) toggleInSet(disabledTools, serverName, name, disabled)
-    if (persist) {
-      const state = await readState()
-      state.toolDisabled ??= {}
-      for (const name of names) toggleInList(state.toolDisabled, serverName, name, disabled)
-      await writeState(state)
-    }
-  }
+  applyDisabledInMemory(owner, serverName, names, disabled)
+  if (persist) await persistDisabled(owner, serverName, names, disabled)
   return Math.abs(disabledToolsOf(serverName, owner).size - before)
 }
 
@@ -252,7 +233,7 @@ function strEquals(a: string, b: string): boolean {
  */
 export function installToolDisableFilter(ctx: Context): () => void {
   return ctx.effect(() => {
-    const off = ctx.root.on(
+    const off = rootContext(ctx).on(
       'system-prompt/assemble',
       (
         assembly: PromptAssembly,

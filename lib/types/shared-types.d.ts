@@ -12,8 +12,16 @@ export interface McpRow {
     rowId: string;
     serverName: string;
     transport: string | null;
+    /** 旧 loader 行口径（配置载体是否 disabled）；语义甲 UI 请优先用 runtimeState 等运行时字段。 */
     disabled: boolean;
+    /** 旧 loader fiber 口径；真实 mcpManager 状态见 runtimeState。 */
     running: boolean;
+    /** 0.3.0 语义甲运行时实况：来自官方 mcpManager.list()（或原生行实际工具注册）。 */
+    runtimeState?: string;
+    /** connected 时官方报告的已注册工具数（其余状态可能缺省）。 */
+    runtimeToolCount?: number;
+    /** mcpManager 报告的错误摘要（无则缺省；不含凭据）。 */
+    runtimeError?: string;
     tools: number;
     tokens: number;
     /**
@@ -86,7 +94,8 @@ export interface McpRow {
      * - 'gateway' = P5 网关自托管 gw- 行（loader 常驻，entryId=gw-mcp-<server>；
      *   toggle 走 preset 意图分支，见 routes.ts toggleMcp 网关分支）
      */
-    source?: 'live' | 'preset' | 'gateway';
+    source?: 'live' | 'preset' | 'gateway' | 'manager' | 'manager-row';
+    /** 0.3.0 官方来源：'manager' = 仅 mcpManager.config.servers/register 中列出、非 loader 行（不可用旧 rowConfig 编辑）；'manager-row' = 官方 mcp-manager/server 行。 */
     /** 该 server 的工具列表（面板工具级禁用用；null = 该 server 暂无工具目录）。 */
     toolList?: Array<{
         name: string;

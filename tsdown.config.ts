@@ -1,5 +1,8 @@
 import { defineConfig } from 'tsdown'
 
+/** Node 入口统一外置：@deepseek-ai/* 与 node:* 不得内联。 */
+const NODE_EXTERNAL = [/^@deepseek-ai\//, /^node:/]
+
 /**
  * Node 半区铁律：external 全部 @deepseek-ai/*（含 schemastery/dsh-scope），
  * 否则 tsdown 会把 dsh-tools 之类内联进 bundle → 第二个 TOOL_RUNTIME_SCHEDULER
@@ -20,7 +23,7 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: true,
     sourcemap: false,
@@ -35,7 +38,7 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: false,
     sourcemap: false,
@@ -51,7 +54,7 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: false,
     sourcemap: false,
@@ -67,7 +70,7 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: false,
     sourcemap: false,
@@ -84,7 +87,7 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: false,
     sourcemap: false,
@@ -100,12 +103,28 @@ export default defineConfig([
     outDir: 'lib',
     target: 'node22',
     platform: 'node',
-    external: [/^@deepseek-ai\//, /^node:/],
+    external: [...NODE_EXTERNAL],
     dts: false,
     clean: false,
     sourcemap: false,
     outputOptions: {
       entryFileNames: 'session-scope.js',
+    },
+  },
+  {
+    // 内层派发桥（纯逻辑，无 @deepseek-ai import）单独产物：
+    // 供 scripts/selftest-inner-exec.mjs 在仓库内直接加载核验三段式编排与回退分支。
+    entry: ['src/inner-exec.ts'],
+    format: ['esm'],
+    outDir: 'lib',
+    target: 'node22',
+    platform: 'node',
+    external: [...NODE_EXTERNAL],
+    dts: false,
+    clean: false,
+    sourcemap: false,
+    outputOptions: {
+      entryFileNames: 'inner-exec.js',
     },
   },
   {

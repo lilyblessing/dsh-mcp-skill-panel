@@ -7,7 +7,6 @@ import React from 'react';
 interface Props {
     /** 由 locale 插槽注入：NS 字典的翻译函数 */
     t: (key: string, params?: Record<string, string | number>) => string;
-    close?: () => void;
     /**
      * 宿主 `settings.section` 槽位的标准 props 之一（`dsh-client-ui-session` 对
      * `GlobalStandardProps` 的 module augmentation；runner 的 slot-catalog 亦声明
