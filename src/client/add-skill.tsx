@@ -7,6 +7,7 @@
  */
 import React, { useCallback, useRef, useState } from 'react'
 import { messageOf } from '../util'
+import { tokenHeaders } from './http'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -299,8 +300,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
     setResult(null)
     try {
       const token = await ensureToken()
-      const headers: Record<string, string> = { 'content-type': 'application/json' }
-      if (token) headers['x-panel-token'] = token
+      const headers = tokenHeaders(token)
       const res = await fetch('/api/mcp-skill-panel/skill/add', {
         method: 'POST',
         headers,

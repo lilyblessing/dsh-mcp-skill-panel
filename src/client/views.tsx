@@ -8,6 +8,7 @@ import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
 import { messageOf } from '../util'
+import { tokenHeaders } from './http'
 import { PANEL_CSS } from './theme'
 
 interface Props {
@@ -486,8 +487,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       setBusy((prev) => ({ ...prev, [key]: true }))
       setError(null)
       const token = await ensureToken()
-      const headers: Record<string, string> = { 'content-type': 'application/json' }
-      if (token) headers['x-panel-token'] = token
+      const headers = tokenHeaders(token)
       fetch(path, {
         method: 'POST',
         headers,
@@ -971,8 +971,7 @@ function ensureToolToken(): Promise<string | null> {
 /** 带令牌的写端点 POST（工具预算等面板配置共用；无 x-panel-token 会被 401）。 */
 async function panelPost<T extends { ok: boolean; error?: string }>(path: string, body: unknown): Promise<T> {
   const token = await ensureToolToken()
-  const headers: Record<string, string> = { 'content-type': 'application/json' }
-  if (token) headers['x-panel-token'] = token
+  const headers = tokenHeaders(token)
   const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
   const parsed = (await res.json()) as T
   if (!parsed.ok) throw new Error(parsed.error ?? `${path} failed`)
@@ -1150,8 +1149,7 @@ function McpPanel(props: {
     setToolErr(null)
     // 复用模块级 token 缓存（进程级随机令牌不变；避免每次点击多一次往返）
     const token = await ensureToolToken()
-    const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers['x-panel-token'] = token
+    const headers = tokenHeaders(token)
     fetch('/api/mcp-skill-panel/mcp/toolToggle', {
       method: 'POST',
       headers,
@@ -1366,12 +1364,7 @@ function RowConfigModal(props: {
   const [failOnStartup, setFailOnStartup] = useState('')
   const [liveMissingCwd, setLiveMissingCwd] = useState(false)
 
-  const authHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const h: Record<string, string> = { 'content-type': 'application/json' }
-    const token = await ensureToolToken()
-    if (token) h['x-panel-token'] = token
-    return h
-  }, [])
+  const authHeaders = useCallback(async (): Promise<Record<string, string>> => tokenHeaders(await ensureToolToken()), [])
 
   const applyConfig = useCallback((config: Record<string, unknown>) => {
     const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v))
