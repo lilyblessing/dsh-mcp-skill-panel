@@ -1,7 +1,7 @@
 // 临时 Node 自测：验证 MCP 中间层控制的纯逻辑（构建产物 lib/*.js）。
 // eslint-disable-next-line no-console
 // 用法：node scripts/selftest-mcp.mjs （在包根目录运行）
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -182,6 +182,25 @@ check('searchCatalog 空 query 返回空；limit 被尊重（P3 缺省 8）', ()
   assert.ok(catalog.searchCatalog(c, 'read write navigate integ matrix addr url', 2).length <= 2)
 })
 
+check('searchCatalog：keep 过滤先于 top-K 截断（C-obs1：禁用工具不得占满 K 名额）', () => {
+  const c = {
+    srv: {
+      tools: [
+        { name: 'mcp__srv__alpha', description: 'target one', parameters: {} },
+        { name: 'mcp__srv__beta', description: 'target two', parameters: {} },
+      ],
+      fetchedAt: 1,
+      source: 'live',
+    },
+  }
+  // alpha 同分靠前：旧实现先 slice(0,1) 再过滤禁用 → 命中空；现在过滤在打分/截断前 → 命中 beta
+  const hits = catalog.searchCatalog(c, 'target', 1, undefined, (name) => name !== 'mcp__srv__alpha')
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].tool.name, 'mcp__srv__beta')
+  assert.equal(catalog.searchCatalog(c, 'target', 1)[0].tool.name, 'mcp__srv__alpha', '不传 keep 时默认行为不变')
+  assert.equal(catalog.searchCatalog(c, 'target', 1, 'srv', () => false).length, 0)
+})
+
 check('listServer 分页上限钳制 200（W4）', () => {
   const c = buildCatalog()
   const page = catalog.listServer(c, 'chrome', 0, 9999)
@@ -233,6 +252,23 @@ await checkAsync('catalog 持久化往返（临时目录）', () => withTempDir(
 await checkAsync('loadCatalog 缺失目录返回空', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
   const loaded = await catalog.loadCatalog(dir)
   assert.deepEqual(loaded, {})
+}))
+
+await checkAsync('loadCatalog：形状校验丢弃坏条目、保留合法 server，search/list 不再抛 TypeError（C-obs3）', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  writeFileSync(join(dir, 'catalog.json'), JSON.stringify({
+    bad: {},
+    bad2: { tools: 'not-an-array', fetchedAt: 1, source: 'live' },
+    bad3: null,
+    ok: { tools: [{ name: 'mcp__ok__t', description: 'd', parameters: {} }, { name: 42 }, null], fetchedAt: 5, source: 'live' },
+  }), 'utf8')
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(Object.keys(loaded), ['ok'])
+  assert.deepEqual(loaded.ok.tools.map((t) => t.name), ['mcp__ok__t'])
+  assert.equal(loaded.ok.fetchedAt, 5)
+  assert.equal(loaded.ok.source, 'live')
+  assert.deepEqual(catalog.searchCatalog(loaded, 'zzz'), [])
+  assert.equal(catalog.listServer(loaded, 'bad').found, false)
+  assert.equal(catalog.listServer(loaded, 'ok').tools[0].name, 'mcp__ok__t')
 }))
 
 // setRowFlag 不动（回归护栏）

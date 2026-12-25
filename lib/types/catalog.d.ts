@@ -44,8 +44,11 @@ export declare function snapshotFromSchemas(schemas: ReadonlyArray<ToolSchema>, 
  * 参数名命中 3 / 公名 haystack（server/bare 拼接）substring 兜底 +1。
  * substring 而非 token 精确命中：中文连写（“读文件”）不切分也能命中。
  * 返回按分数降序（同分按 server、name 字典序稳定）的命中数组。
+ *
+ * @param keep - 可选的工具可见性谓词（C-obs1：工具级禁用等）。在**打分与 top-K 截断之前**
+ *   过滤候选，避免被禁用的高分工具占满 K 个名额、返回少于 K 条仍可用的工具。
  */
-export declare function searchCatalog(catalog: Catalog, query: string, limit?: number, scopedTo?: string): SearchHit[];
+export declare function searchCatalog(catalog: Catalog, query: string, limit?: number, scopedTo?: string, keep?: (toolName: string) => boolean): SearchHit[];
 /**
  * 列出某 server 的全部工具（精简：name + description；L2 无 schema）。
  * 分页：offset/limit（1..200，缺省 0/20；P3 网关定稿 limit=20）。

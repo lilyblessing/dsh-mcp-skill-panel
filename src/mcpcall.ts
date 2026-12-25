@@ -1290,7 +1290,7 @@ function registerMcpSearchTool(
       // 这是"上百个工具时模型怎么知道该调哪个"的正解：有界返回 top-K 命中（带 schema），
       // 而不是把全表灌进上下文（后者会让上下文先膨胀再收缩，破坏前缀缓存命中率）。
       if (server && query) {
-        const hits: SearchHit[] = searchCatalog(catalog, query, topK, server).filter((hit) => keep(hit.tool.name))
+        const hits: SearchHit[] = searchCatalog(catalog, query, topK, server, keep)
         return toJson({
           ok: true,
           kind: 'search',
@@ -1375,7 +1375,7 @@ function registerMcpSearchTool(
       }
 
       if (query) {
-        const hits: SearchHit[] = searchCatalog(catalog, query, topK).filter((hit) => keep(hit.tool.name))
+        const hits: SearchHit[] = searchCatalog(catalog, query, topK, undefined, keep)
         return toJson({ ok: true, kind: 'search', query, count: hits.length, limit: topK, hits })
       }
 
