@@ -37,17 +37,17 @@ export interface PendingDeps {
 }
 
 /**
- * 解析待生效意图对应的行句柄：loader 优先，preset 行回落 standing 树（0.5.7）。
+ * 解析待生效意图/行 id 对应的行句柄：loader 优先，preset 行回落 standing 树（0.5.7 起 preset 行不在 loader 可达域）。
  * 两者都 miss 才视为行已失效（调用方清队列）。
  */
-function resolvePendingEntry(ctx: Context, entryId: string): Entry | undefined {
+function resolveEntry(ctx: Context, id: string): Entry | undefined {
   try {
-    const entry = ctx.loader.resolve(entryId) as Entry | undefined
+    const entry = ctx.loader.resolve(id) as Entry | undefined
     if (entry) return entry
   } catch {
     /* preset 行必然抛 "cannot resolve entry" → 走 standing 兜底 */
   }
-  return findStandingEntryById(entryId)
+  return findStandingEntryById(id)
 }
 
 /**
@@ -66,7 +66,7 @@ export async function applyPendingMcp(deps: PendingDeps): Promise<number> {
     try {
       // loader.resolve 需要完整嵌套 id；行不存在/非 MCP 行时视为已失效，直接清队列。
       // 0.5.7：preset 行不在 loader 可达域，回落 standing 树句柄（否则意图永远应用不了）。
-      const entry = resolvePendingEntry(ctx, entryId)
+      const entry = resolveEntry(ctx, entryId)
       if (!entry || !isMcpEntry(entry)) {
         pendingMcp.delete(entryId)
         continue
@@ -116,7 +116,7 @@ async function applyStateResidue(
     if (!isPresetDeclarationRow(ctx, presetRowId)) continue
     for (const [rowId, rowState] of Object.entries(rows ?? {})) {
       if (!rowState || typeof rowState.desired !== 'boolean') continue
-      const entry = resolveRowEntry(ctx, rowId)
+      const entry = resolveEntry(ctx, rowId)
       if (!entry || !isMcpEntry(entry)) continue
       // 内存队列（本进程刚记的意图）优先，避免同一次边界里被残留分支重复处理。
       // 用边界开始时的快照判定（① 段已把队列项删掉，用现值会漏判 → 先应用后回滚）。
@@ -137,20 +137,6 @@ async function applyStateResidue(
     }
   }
   return applied
-}
-
-/**
- * 行 id → live 行句柄：loader 优先，preset 行回落 standing 树（0.5.7 起 preset 行不在
- * loader 可达域）。0.1.7 的 standing 行 id 是绝对的，故 findStandingEntryById 两种形态都收。
- */
-function resolveRowEntry(ctx: Context, rowId: string): Entry | undefined {
-  try {
-    const entry = ctx.loader.resolve(rowId) as Entry | undefined
-    if (entry) return entry
-  } catch {
-    /* preset 行必然抛 "cannot resolve entry" → 走 standing 兜底 */
-  }
-  return findStandingEntryById(rowId)
 }
 
 /** 当前待生效项数量（面板/诊断用）。 */

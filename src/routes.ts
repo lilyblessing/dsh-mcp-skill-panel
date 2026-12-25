@@ -54,6 +54,8 @@ const SKILL_TOGGLE_CONFIRM_MS = 5_000
 const PANEL_TOKEN = randomBytes(32).toString('hex')
 /** readBody 体积上限：防无界 body 累积（本地 DoS 向量）。 */
 const MAX_BODY_BYTES = 64 * 1024
+/** 行配置白名单：serverName + 可编辑 config 键（与 preset.EDITABLE_CONFIG_KEYS 同源）。 */
+const ROW_CONFIG_KEYS = ['serverName', ...EDITABLE_CONFIG_KEYS] as const
 /** `/models` 的 provider/模型目录 TTL（ms）。见 modelsCatalog 的取舍注释。 */
 const MODELS_TTL_MS = 60_000
 /** `/models` 单次抓取的时间上界（ms）。见 modelsCatalog 的超时注释：本端点是**开放读端点**，
@@ -490,9 +492,8 @@ async function describeRow(ctx: Context, server: string): Promise<Record<string,
   }
   if (!entry) return out
   const cfg = (entry.options.config ?? {}) as Record<string, unknown>
-  const keep = ['serverName', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError']
   const safe: Record<string, unknown> = {}
-  for (const k of keep) if (cfg[k] !== undefined) safe[k] = cfg[k]
+  for (const k of ROW_CONFIG_KEYS) if (cfg[k] !== undefined) safe[k] = cfg[k]
   out.entryId = String(entry.id)
   out.rowId = entry.options.id ?? null
   out.disabled = entry.disabled === true
@@ -754,31 +755,31 @@ export function makeRoutes(
   const deps: Deps = { ctx, caches, catalogRuntime, controller }
   const { mcpCache, skillsCache, invalidateMcp, invalidateSkills } = caches
 
-  const cachedMcp = (sessionId: string | undefined) => {
-    const key = sessionId ?? '*'
-    pruneExpired(mcpCache, Date.now())
-    const hit = mcpCache.get(key)
-    if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
-    const promise = collectMcp(deps, sessionId).catch((error) => {
-      mcpCache.delete(key)
-      throw error
-    })
-    mcpCache.set(key, { at: Date.now(), promise })
-    return promise
+  /** 分域读缓存的公共模板（同一 key/TTL/失败删键语义）。 */
+  const cachedDomain = <T>(cache: Map<string, { at: number; promise: Promise<T> }>, collect: (sessionId: string | undefined) => Promise<T>) => {
+    return (sessionId: string | undefined): Promise<T> => {
+      const key = sessionId ?? '*'
+      pruneExpired(cache, Date.now())
+      const hit = cache.get(key)
+      if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
+      const promise = collect(sessionId).catch((error) => {
+        cache.delete(key)
+        throw error
+      })
+      cache.set(key, { at: Date.now(), promise })
+      return promise
+    }
   }
 
-  const cachedSkills = (sessionId: string | undefined) => {
-    const key = sessionId ?? '*'
-    pruneExpired(skillsCache, Date.now())
-    const hit = skillsCache.get(key)
-    if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
-    const promise = collectSkills(deps, sessionId).catch((error) => {
-      skillsCache.delete(key)
-      throw error
-    })
-    skillsCache.set(key, { at: Date.now(), promise })
-    return promise
-  }
+  /** 中间层运行态三字段的同一投影（/config GET、/config POST、/models 共用）。 */
+  const autoManageView = (state: Awaited<ReturnType<typeof readState>>) => ({
+    autoManage: catalogRuntime.autoManage,
+    autoManageByRoute: stateAutoManageByRoute(state),
+    autoManageMounted: catalogRuntime.autoManageMounted,
+  })
+
+  const cachedMcp = cachedDomain(mcpCache, (sessionId) => collectMcp(deps, sessionId))
+  const cachedSkills = cachedDomain(skillsCache, (sessionId) => collectSkills(deps, sessionId))
 
   const routes: Route[] = [
     {
@@ -931,11 +932,9 @@ export function makeRoutes(
           run: async () => {
             const state = await readState()
             return {
-              autoManage: catalogRuntime.autoManage,
               // P3b：按模型分流的回显。autoManageMounted = 中间层**已实际挂载**
               // （总开关关但覆盖表有 true 项时为 true，与 autoManage 不是一回事）。
-              autoManageByRoute: stateAutoManageByRoute(state),
-              autoManageMounted: catalogRuntime.autoManageMounted,
+              ...autoManageView(state),
               middleLayerHides: stateMiddleLayerHides(state),
               applyMode: stateApplyMode(state),
               configAutoManage: config.autoManage ?? null,
@@ -997,9 +996,7 @@ export function makeRoutes(
             // （工具预算同理，与中间层无关但同批失效）。
             invalidateMcp()
             return {
-              autoManage: catalogRuntime.autoManage,
-              autoManageByRoute: stateAutoManageByRoute(state),
-              autoManageMounted: catalogRuntime.autoManageMounted,
+              ...autoManageView(state),
               middleLayerHides: stateMiddleLayerHides(state),
               applyMode: stateApplyMode(state),
               toolBudget: stateToolBudget(state) ?? null,
@@ -1030,9 +1027,7 @@ export function makeRoutes(
         const state = await readState()
         return {
           providers: catalog.providers,
-          autoManage: catalogRuntime.autoManage,
-          autoManageByRoute: stateAutoManageByRoute(state),
-          autoManageMounted: catalogRuntime.autoManageMounted,
+          ...autoManageView(state),
           // active 走 model-route.ts 的 activeRouteView（与 /state 的 autoManageActive
           // 同一份实现）：面板高亮的「当前路由」必须与生效依据同源。
           active: activeRouteView(catalogRuntime.decisionFor(resolveAgent(ctx, session ?? undefined))),
@@ -1245,8 +1240,7 @@ export function makeRoutes(
             // F3b：同 /mcp/rowConfig —— 基底是 live 真值，占位符即「保留原值」
             // （dry-run 的 willWrite 仍走 maskSecrets，不回吐真值：F3 已定边界不动）
             next = unmaskEcho(next, live)
-            const allowed = ['serverName', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError']
-            const rejected = Object.keys(next).filter((k) => !allowed.includes(k))
+            const rejected = Object.keys(next).filter((k) => !(ROW_CONFIG_KEYS as readonly string[]).includes(k))
             if (rejected.length > 0) throw new Error(`不允许的配置键：${rejected.join(', ')}`)
             if (body.update === false) return { dryRun: true, before: maskDescribed(before), willWrite: maskSecrets(next) }
             let updateError: string | null = null
