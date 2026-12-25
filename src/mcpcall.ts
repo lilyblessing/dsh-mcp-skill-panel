@@ -292,11 +292,49 @@ function contentText(content: unknown): string {
   for (const block of content) {
     if (block && typeof block === 'object') {
       const b = block as Record<string, unknown>
-      if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text)
-      else if (typeof b.text === 'string') parts.push(b.text)
+      if (typeof b.text === 'string') parts.push(b.text)
     }
   }
   return parts.join('\n').trim()
+}
+
+/** 引用计数 +1。 */
+function retain(state: ControllerState, serverName: string): void {
+  const next = (state.refCounts.get(serverName) ?? 0) + 1
+  state.refCounts.set(serverName, next)
+}
+
+/** 引用计数 -1（缺键按 1 计）；返回释放后的计数，0 表示已删键。 */
+function release(state: ControllerState, serverName: string): number {
+  const count = (state.refCounts.get(serverName) ?? 1) - 1
+  if (count <= 0) state.refCounts.delete(serverName)
+  else state.refCounts.set(serverName, count)
+  return count
+}
+
+type InnerExecResult = { isError?: boolean; error?: unknown; content?: unknown; structuredContent?: unknown } | undefined
+
+/** 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。 */
+async function dispatchToView(
+  ctx: Context,
+  execTools: NonNullable<ToolView['tools']>,
+  params: { name: string; args: unknown; agent: Agent | undefined; signal: AbortSignal; origin?: GatewayCallOpts['origin'] },
+): Promise<InnerExecResult> {
+  return (await dispatchInnerDirect(ctx, execTools, {
+    callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
+    name: params.name,
+    arguments: params.args,
+    agent: params.agent,
+    signal: params.signal,
+    // PTC 折叠豁免（方案 A）：origin 存在时把本次派发标记为 nested 子派发
+    // （registry 折叠谓词 nested = parent !== void 0）。UI 路径无 origin → 不加字段。
+    ...(params.origin
+      ? {
+          parent: params.origin.token,
+          ...(params.origin.rootCallId !== undefined ? { rootCallId: params.origin.rootCallId } : {}),
+        }
+      : {}),
+  })) as InnerExecResult
 }
 
 /** 可执行一个注册工具的最小视图（宿主 ctx 或调用方 agent ctx 的 tools 服务）。 */
@@ -437,7 +475,7 @@ async function collectInventory(
     ctx.logger.warn?.(`mcp-skill-panel: inventory fetch enable "${serverName}" failed: ${msgOf(error)}`)
     return stop('ensureEnabled:ERR', msgOf(error))
   }
-  state.refCounts.set(serverName, (state.refCounts.get(serverName) ?? 0) + 1)
+  retain(state, serverName)
   state.lastUsed.set(serverName, Date.now())
   let out: { tools: number; joined: boolean } | null = null
   try {
@@ -480,9 +518,7 @@ async function collectInventory(
     stop('collect:ERR', msgOf(error))
   } finally {
     mark('done')
-    const next = (state.refCounts.get(serverName) ?? 1) - 1
-    if (next <= 0) state.refCounts.delete(serverName)
-    else state.refCounts.set(serverName, next)
+    const next = release(state, serverName)
     // 采集完立刻放回用户设定（开着的不动；关着的回关并清 AI 归属）。
     if (wasDisabled && aiOwned && next <= 0) {
       try {
@@ -593,29 +629,14 @@ async function callViaPresetViews(
   origin?: GatewayCallOpts['origin'],
 ): Promise<string> {
   const timeoutMs = explicitTimeoutMs ?? control.serverTimeoutMs(serverName)
-  state.refCounts.set(serverName, (state.refCounts.get(serverName) ?? 0) + 1)
+  retain(state, serverName)
   state.lastUsed.set(serverName, Date.now())
   try {
     const views = collectToolViews(ctx, agent)
     const view = await waitRegistered(ctx, name, views, timeoutMs, signal)
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInnerDirect(ctx, execTools, {
-      callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
-      name,
-      arguments: args,
-      agent,
-      signal,
-      // PTC 折叠豁免（方案 A）：origin 存在时把本次派发标记为 nested 子派发
-      // （registry 折叠谓词 nested = parent !== void 0）。UI 路径无 origin →
-      // 不加任何字段。ToolView.execute 输入类型为 unknown，无需类型断言。
-      ...(origin
-        ? {
-            parent: origin.token,
-            ...(origin.rootCallId !== undefined ? { rootCallId: origin.rootCallId } : {}),
-          }
-        : {}),
-    })) as { isError?: boolean; error?: unknown; content?: unknown } | undefined
+    const result = await dispatchToView(ctx, execTools, { name, args, agent, signal, origin })
     state.lastUsed.set(serverName, Date.now())
     if (result && result.isError) {
       return `MCP ${serverName}.${bareTool} 调用失败：${msgOf((result as { error?: unknown }).error ?? 'unknown error')}`
@@ -625,9 +646,7 @@ async function callViaPresetViews(
   } catch (error) {
     return `MCP ${serverName}.${bareTool} 调用异常：${msgOf(error)}（提示：tool 参数应传该 server 上的裸名；server/tool 是否存在可先 ${MCP_SEARCH_TOOL} 确认）`
   } finally {
-    const next = (state.refCounts.get(serverName) ?? 1) - 1
-    if (next <= 0) state.refCounts.delete(serverName)
-    else state.refCounts.set(serverName, next)
+    release(state, serverName)
   }
 }
 
@@ -698,7 +717,7 @@ export async function gatewayCall(
     throw new Error(`MCP server "${serverName}" 当前已停用（预设行 ${presetRow.rowId}），请在 MCP 管理面板打开后（新会话生效）再调用`)
   }
   const timeoutMs = opts.explicitTimeoutMs ?? presetRow.toolCallTimeoutMs ?? control.serverTimeoutMs(serverName)
-  state.refCounts.set(serverName, (state.refCounts.get(serverName) ?? 0) + 1)
+  retain(state, serverName)
   state.lastUsed.set(serverName, Date.now())
   try {
     const views = collectToolViews(ctx, opts.agent)
@@ -706,20 +725,7 @@ export async function gatewayCall(
     if (opts.signal.aborted) throw opts.signal.reason ?? new Error('aborted')
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInnerDirect(ctx, execTools, {
-      callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
-      name,
-      arguments: normArgs,
-      agent: opts.agent,
-      signal: opts.signal,
-      // PTC 折叠豁免（方案 A）：随 opts.origin 透传；无 origin 不加字段。
-      ...(opts.origin
-        ? {
-            parent: opts.origin.token,
-            ...(opts.origin.rootCallId !== undefined ? { rootCallId: opts.origin.rootCallId } : {}),
-          }
-        : {}),
-    })) as { isError?: boolean; error?: unknown; content?: unknown; structuredContent?: unknown } | undefined
+    const result = await dispatchToView(ctx, execTools, { name, args: normArgs, agent: opts.agent, signal: opts.signal, origin: opts.origin })
     state.lastUsed.set(serverName, Date.now())
     if (result && result.isError) {
       const failure = new Error(
@@ -734,9 +740,7 @@ export async function gatewayCall(
     }
     return text
   } finally {
-    const next = (state.refCounts.get(serverName) ?? 1) - 1
-    if (next <= 0) state.refCounts.delete(serverName)
-    else state.refCounts.set(serverName, next)
+    release(state, serverName)
   }
 }
 
@@ -767,11 +771,11 @@ async function callViaLoaderEntry(
   const timeoutMs = opts.explicitTimeoutMs ?? control.serverTimeoutMs(serverName)
   let aiOwned = false
   try {
-    aiOwned = await ensureEnabledGateway(control, ctx, state, serverName, entry)
+    aiOwned = await ensureEnabled(control, state, serverName, entry)
   } catch (error) {
     throw new Error(`启用 MCP server "${serverName}" 失败：${msgOf(error)}`)
   }
-  state.refCounts.set(serverName, (state.refCounts.get(serverName) ?? 0) + 1)
+  retain(state, serverName)
   state.lastUsed.set(serverName, Date.now())
   let failed = false
   try {
@@ -780,20 +784,7 @@ async function callViaLoaderEntry(
     if (opts.signal.aborted) throw opts.signal.reason ?? new Error('aborted')
     const execTools = view!.tools!
     // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-    const result = (await dispatchInnerDirect(ctx, execTools, {
-      callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
-      name,
-      arguments: normArgs,
-      agent: opts.agent,
-      signal: opts.signal,
-      // PTC 折叠豁免（方案 A）：随 opts.origin 透传；无 origin 不加字段。
-      ...(opts.origin
-        ? {
-            parent: opts.origin.token,
-            ...(opts.origin.rootCallId !== undefined ? { rootCallId: opts.origin.rootCallId } : {}),
-          }
-        : {}),
-    })) as { isError?: boolean; error?: unknown; content?: unknown; structuredContent?: unknown } | undefined
+    const result = await dispatchToView(ctx, execTools, { name, args: normArgs, agent: opts.agent, signal: opts.signal, origin: opts.origin })
     state.lastUsed.set(serverName, Date.now())
     if (result && result.isError) {
       failed = true
@@ -813,40 +804,9 @@ async function callViaLoaderEntry(
     failed = true
     throw error
   } finally {
-    const next = (state.refCounts.get(serverName) ?? 1) - 1
-    if (next <= 0) state.refCounts.delete(serverName)
-    else state.refCounts.set(serverName, next)
+    const next = release(state, serverName)
     if (failed && aiOwned && next <= 0) void restoreGateway(control, ctx, state, serverName, entryId)
   }
-}
-
-/**
- * gateway 透传分支的 ensureEnabled（0.5.9 修正）。
- *
- * 历史 bug（0.5.7/0.5.8 实测现场）：本函数原样**不碰 `state.aiEnabled`**，注释理由是
- * 「网关行用户语义恒用户打开」。但 0.5.6 起 `mcp_call` 已改道 gateway 透传
- * （见 registerMcpCallTool），于是 preset 行被 AI 拉起的每一次调用都落在这里 →
- * 「行被真拉起、工具真执行」与「回收器集合永远为空、永不回收」同时成立。
- * 实测指纹：`mcp_call` 未知 server 返回 `MCP 调用异常：未知 MCP server：…（不在 loader 中）`
- * ——带 `MCP 调用异常：` 前缀即证明走的是 gatewayCall（`call()` 分支无此前缀），
- * 而此时 `controller.status().aiOwned` 为空、回收器 `candidates` 为空。
- *
- * 现在统一到 `state.aiEnabled`：AI 借用的行用完即关；失败走 restoreGateway 立即回关。
- * 用户自己打开的行不会进集合（见 markUserEnabled），语义不变。
- */
-async function ensureEnabledGateway(
-  control: McpControlCtx,
-  ctx: Context,
-  state: ControllerState,
-  serverName: string,
-  entry: Entry,
-): Promise<boolean> {
-  // Phase2（opt-in）：闲置被卸载的 server 调用前重挂；刷新 lastUsed。
-  await control.mountServer?.(serverName)
-  state.lastUsed.set(serverName, Date.now())
-  void entry
-  void ctx
-  return false
 }
 
 /**
@@ -1148,7 +1108,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
       } catch (error) {
         return `启用 MCP server "${serverName}" 失败：${msgOf(error)}`
       }
-      state.refCounts.set(serverName, (state.refCounts.get(serverName) ?? 0) + 1)
+      retain(state, serverName)
       state.lastUsed.set(serverName, Date.now())
 
       let failed = false
@@ -1160,20 +1120,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
         // view 在 waitRegistered resolve 时必定存在（ToolView 已被解析）
         const execTools = view!.tools!
         // 0.2.3 内层派发桥：单次调用 + 原样带 parent（见 src/inner-exec.ts 头注释）。
-        const result = (await dispatchInnerDirect(ctx, execTools, {
-          callId: `mcp-call-${randomUUID()}` as import('@deepseek-ai/dsh-llm').ToolCallId,
-          name,
-          arguments: args,
-          agent,
-          signal,
-          // PTC 折叠豁免（方案 A）：随 origin 透传；无 origin 不加字段。
-          ...(origin
-            ? {
-                parent: origin.token,
-                ...(origin.rootCallId !== undefined ? { rootCallId: origin.rootCallId } : {}),
-              }
-            : {}),
-        })) as { isError?: boolean; error?: unknown; content?: unknown } | undefined
+        const result = await dispatchToView(ctx, execTools, { name, args, agent, signal, origin })
         state.lastUsed.set(serverName, Date.now())
         if (result && result.isError) {
           failed = true
@@ -1185,9 +1132,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
         failed = true
         return `MCP ${serverName}.${bareTool} 调用异常：${msgOf(error)}（提示：tool 参数应传该 server 上的裸名；server/tool 是否存在可先 ${MCP_SEARCH_TOOL} 确认）`
       } finally {
-        const next = (state.refCounts.get(serverName) ?? 1) - 1
-        if (next <= 0) state.refCounts.delete(serverName)
-        else state.refCounts.set(serverName, next)
+        const next = release(state, serverName)
         // 本次 AI 启用的，失败且无并发 → 恢复原状态
         if (failed && aiOwned && next <= 0) void restore(caches, ctx, state, serverName, entryId)
       }
