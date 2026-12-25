@@ -901,16 +901,38 @@ check('parsePresetMcpText：容忍双空格 / 行尾注释 / 整块缩进的 id 
     '- id: mcp-b # note',
     '  serverName: b',
     '  command: run-b',
-    '  - id: mcp-c',
-    '    serverName: c',
-    '    command: run-c',
     '',
   ].join('\n')
   const parsed = index.parsePresetMcpText(text)
-  assert.deepEqual([...parsed.keys()], ['mcp-a', 'mcp-b', 'mcp-c'])
+  assert.deepEqual([...parsed.keys()], ['mcp-a', 'mcp-b'])
   assert.equal(parsed.get('mcp-a').command, 'run-a')
   assert.equal(parsed.get('mcp-b').command, 'run-b')
-  assert.equal(parsed.get('mcp-c').command, 'run-c')
+  // 整份文档统一缩进 2 格（首个行 id 的缩进即序列缩进）
+  const indented = index.parsePresetMcpText([
+    '  - id: mcp-i1',
+    '    serverName: i1',
+    '    command: run-i1',
+    '  - id: mcp-i2',
+    '    serverName: i2',
+    '    command: run-i2',
+  ].join('\n'))
+  assert.deepEqual([...indented.keys()], ['mcp-i1', 'mcp-i2'])
+  assert.equal(indented.get('mcp-i2').command, 'run-i2')
+  // 审查 WARN：块标量内更深缩进的文本 `- id: ...` 不得被误当新预设行切块
+  const scalar = index.parsePresetMcpText([
+    '- id: mcp-real',
+    '  serverName: r',
+    '  command: run-r',
+    '  args:',
+    '    - |',
+    '      - id: mcp-fake',
+    '        command: fake',
+    '- id: mcp-next',
+    '  serverName: n',
+    '  command: run-n',
+  ].join('\n'))
+  assert.deepEqual([...scalar.keys()], ['mcp-real', 'mcp-next'])
+  assert.ok(!scalar.has('mcp-fake'), '块标量里的 - id: 不是行边界')
 })
 
 check('parsePresetMcpText：env 嵌套值检测跨空行/注释（E-obs3）', () => {

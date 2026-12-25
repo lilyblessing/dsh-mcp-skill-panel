@@ -7,7 +7,7 @@
  */
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { messageOf } from '../util'
-import { getPanelToken, tokenHeaders } from './http'
+import { getPanelToken, invalidatePanelToken, tokenHeaders } from './http'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -285,6 +285,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
         headers,
         body: JSON.stringify({ name, description, body, target, workspace: workspace ?? undefined }),
       })
+      if (res.status === 401) invalidatePanelToken()
       const data = (await res.json()) as { ok: boolean; path?: string; error?: string }
       if (!data.ok || !data.path) throw new Error(data.error ?? 'add skill failed')
       // 成功：关闭弹窗（父级 onAdded 负责刷新列表）

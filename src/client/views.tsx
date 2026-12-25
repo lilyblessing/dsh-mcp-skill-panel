@@ -8,7 +8,7 @@ import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
 import { messageOf } from '../util'
-import { getPanelToken, tokenHeaders } from './http'
+import { getPanelToken, invalidatePanelToken, tokenHeaders } from './http'
 import { PANEL_CSS } from './theme'
 
 interface Props {
@@ -493,7 +493,10 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
         headers,
         body: JSON.stringify({ ...payload, ...sessionField(currentSession) }),
       })
-        .then((res) => res.json() as Promise<{ ok: boolean; error?: string }>)
+        .then((res) => {
+          if (res.status === 401) invalidatePanelToken()
+          return res.json() as Promise<{ ok: boolean; error?: string }>
+        })
         .then((body) => {
           if (!body.ok) throw new Error(body.error ?? 'toggle failed')
           onOk()
@@ -968,6 +971,7 @@ async function panelPost<T extends { ok: boolean; error?: string }>(path: string
   const token = await getPanelToken()
   const headers = tokenHeaders(token)
   const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) })
+  if (res.status === 401) invalidatePanelToken()
   const parsed = (await res.json()) as T
   if (!parsed.ok) throw new Error(parsed.error ?? `${path} failed`)
   return parsed
@@ -1150,7 +1154,10 @@ function McpPanel(props: {
       headers,
       body: JSON.stringify({ serverName: row.serverName, toolName: tool.name, disabled: !tool.disabled }),
     })
-      .then((res) => res.json() as Promise<{ ok: boolean; error?: string }>)
+      .then((res) => {
+        if (res.status === 401) invalidatePanelToken()
+        return res.json() as Promise<{ ok: boolean; error?: string }>
+      })
       .then((body) => {
         if (!body.ok) throw new Error(body.error ?? 'tool toggle failed')
         loadMcp()
@@ -1395,6 +1402,7 @@ function RowConfigModal(props: {
       try {
         const headers = await authHeaders()
         const res = await fetch(`/api/mcp-skill-panel/mcp/rowConfig?server=${encodeURIComponent(row.serverName)}`, { headers })
+        if (res.status === 401) invalidatePanelToken()
         const body = (await res.json()) as { ok: boolean; error?: string; config?: Record<string, unknown> }
         if (!body.ok) throw new Error(body.error ?? 'load failed')
         if (cancelled) return
@@ -1462,6 +1470,7 @@ function RowConfigModal(props: {
         headers,
         body: JSON.stringify({ server: row.serverName, set, unset }),
       })
+      if (res.status === 401) invalidatePanelToken()
       const body = (await res.json()) as { ok: boolean; error?: string; applied?: { ok: boolean; error?: string } }
       if (!body.ok) throw new Error(body.error ?? 'save failed')
       const applied = body.applied

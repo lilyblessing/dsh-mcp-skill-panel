@@ -7,3 +7,9 @@ export declare function tokenHeaders(token: string | null): Record<string, strin
  */
 export declare function fetchPanelToken(): Promise<string | null>;
 export declare function getPanelToken(): Promise<string | null>;
+/**
+ * 清掉整页令牌缓存（审查 WARN）：PANEL_TOKEN 是 host 侧模块级随机值，插件 HMR 后 route 模块
+ * 重评会换新令牌；未刷新的 SPA 若一直复用旧的非空缓存会永久 401。各写请求收到 401 时调用，
+ * 下一次请求重新 GET /token。
+ */
+export declare function invalidatePanelToken(): void;

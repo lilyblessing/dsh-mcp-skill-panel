@@ -65,10 +65,17 @@ function fallbackServerName(rowId: string): string {
  */
 export function parsePresetMcpText(text: string): Map<string, PresetMcpParsed> {
   const out = new Map<string, PresetMcpParsed>()
-  // E-obs3：行首允许 `-  id:`（双空格）与整块缩进；id 后允许行尾注释。
-  const blocks = String(text ?? '').split(/(?=^\s*-\s+id:\s*)/m)
+  // E-obs3：行首允许 `-  id:`（双空格）与整块统一缩进；id 后允许行尾注释。
+  // 审查 WARN：缩进必须锚定到**首个行 id 的缩进**，不能任意 \s* —— 否则块标量
+  // （args: | 等）里缩进的文本 `- id: mcp-xxx` 会被误当新预设行切块，截断前一行。
+  const source = String(text ?? '')
+  const firstRow = /^(\s*)-\s+id:\s*/m.exec(source)
+  if (!firstRow) return out
+  const rowIndent = firstRow[1].replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')
+  const blocks = source.split(new RegExp(`(?=^${rowIndent}-\\s+id:\\s*)`, 'm'))
+  const rowIdRe = new RegExp(`^${rowIndent}-\\s+id:\\s*"?([^"#\\s]+)"?\\s*(?:#.*)?$`, 'm')
   for (const block of blocks) {
-    const idMatch = /^\s*-\s+id:\s*"?([^"#\s]+)"?\s*(?:#.*)?$/m.exec(block)
+    const idMatch = rowIdRe.exec(block)
     if (!idMatch) continue
     const rowId = idMatch[1]
     if (!rowId.startsWith('mcp-')) continue

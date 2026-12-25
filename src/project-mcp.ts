@@ -35,6 +35,12 @@ import { installAssembleFilter, messageOf, rootContext } from './util'
 const MCPS_DIR = '.dsh/mcps'
 /** watcher 去抖窗口（合并文件批量写）。 */
 const RESCAN_DEBOUNCE_MS = 200
+/**
+ * 项目 MCP 运行时生命周期代号（审查 BLOCK-2）：installProjectMcp 每次安装 +1、释放时再 +1。
+ * 异步流程（ensureWorkspace / refresh / syncRows）在**每个 await 之后**核对代号 —— 旧代在飞
+ * 的扫描/挂载一旦发现换代（或新安装后旧释放器）就立即放弃，不得再建行、挂 watcher 或写追踪。
+ */
+let projectLifecycleEpoch = 0
 
 /** serverName → 所属工作空间根（仅本项目 MCP 行；全局行不在表内）。 */
 const projectOwners = new Map<string, string>()
@@ -68,6 +74,8 @@ interface WorkspaceState {
   refreshing: boolean
   /** 已释放（D-obs1）：释放后到达的 watcher/refresh 不得再创建行或写追踪。 */
   disposed: boolean
+  /** 所属安装代（projectLifecycleEpoch）；0 = HMR 重建的占位，等对应代 ensureWorkspace 认领。 */
+  epoch: number
 }
 
 const workspaces = new Map<string, WorkspaceState>()
@@ -184,7 +192,7 @@ function buildRows(root: string, servers: McpServers): McpRowConfig[] {
 /** 按行集合同步该工作空间已挂载的条目：删多出的、更新变化的、新建缺的。
  * 应用 state.json 的 projectMcp 禁用意图（面板开关 → 重启/热更新后保持）。 */
 async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[]): Promise<void> {
-  if (state.disposed) return
+  if (state.disposed || state.epoch !== projectLifecycleEpoch) return
   const wanted = new Map(rows.map((row) => [String(row.config.serverName), row]))
   // state 内存缓存：每次 sync 读一次，成本可忽略（面板 toggle 也走同一缓存）
   const stateFile = await readState().catch(() => undefined)
@@ -236,12 +244,22 @@ async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[
         continue
       }
     }
-    if (state.disposed) return
+    if (state.disposed || state.epoch !== projectLifecycleEpoch) return
     // serverName 已带路径哈希后缀（projectServerName）：不同工作空间同名 server
     // 天然拆成不同 serverName，无需再手动查重；loader 全局唯一冲突（哈希碰撞等
     // 极端情况）由下方 loader.create 抛错 → catch 记录告警兜底。
     try {
       await ctx.loader.create({ ...row, disabled: intentOf(serverName) })
+      // 审查 BLOCK-3：create 在飞期间运行时可能已释放（disposeWorkspace 的快照没遍历到这条新行）——
+      // 立即移除并放弃追踪，否则留下永久孤儿行（旧 ctx 已释放，后续再无人 remove 它）。
+      if (state.disposed || state.epoch !== projectLifecycleEpoch) {
+        try {
+          await ctx.loader.remove(row.id)
+        } catch {
+          /* 行已失效：忽略 */
+        }
+        return
+      }
       state.entries.set(serverName, row.id)
       projectOwners.set(serverName, state.root)
     } catch (error) {
@@ -272,21 +290,31 @@ async function disposeWorkspace(ctx: Context, root: string): Promise<void> {
 
 /** 会话进入工作空间时：无 .dsh/mcps → 卸载；有 → 扫描并按需挂载。
  * 记录「最近进入的工作空间」（活动工作区，随会话切换更新）。 */
-async function ensureWorkspace(ctx: Context, root: string): Promise<void> {
+async function ensureWorkspace(ctx: Context, root: string, epoch: number): Promise<void> {
+  if (epoch !== projectLifecycleEpoch) return
   // 会话切换即刷新活动工作区（即使该目录没有项目 MCP，也是当前所处工作区）
   activeWorkspace = root
   if (!(await isDirectory(join(root, MCPS_DIR)))) {
-    await disposeWorkspace(ctx, root)
+    if (epoch === projectLifecycleEpoch) await disposeWorkspace(ctx, root)
     return
   }
+  if (epoch !== projectLifecycleEpoch) return
   const servers = await scanWorkspaceMcp(root, (msg) => ctx.logger.warn?.(`mcp-skill-panel: ${msg}`))
+  // 审查 BLOCK-2：扫描 await 期间运行时可能已释放/换代 —— 不得再登记 state、挂行或建 watcher。
+  if (epoch !== projectLifecycleEpoch) return
   const rows = buildRows(root, servers)
   let state = workspaces.get(root)
   if (!state) {
-    state = { root, entries: new Map(), watcher: undefined, refreshTimer: undefined, refreshing: false, disposed: false }
+    state = { root, entries: new Map(), watcher: undefined, refreshTimer: undefined, refreshing: false, disposed: false, epoch }
     workspaces.set(root, state)
+  } else if (state.epoch === 0) {
+    // HMR 重建的占位（rebuildOwnersFromState）：由当前代认领后才能继续同步。
+    state.epoch = epoch
+  } else if (state.epoch !== epoch) {
+    return
   }
   await syncRows(ctx, state, rows)
+  if (state.disposed || state.epoch !== epoch || epoch !== projectLifecycleEpoch) return
   if (!state.watcher) {
     try {
       // 去抖合并连续 change（编辑器保存一个文件常触发 2-3 次事件），
@@ -308,16 +336,17 @@ async function ensureWorkspace(ctx: Context, root: string): Promise<void> {
 
 /** watcher 触发的重扫：配置/目录变化后按新集合同步（热更新）。 */
 async function refresh(ctx: Context, root: string, state: WorkspaceState): Promise<void> {
-  if (state.refreshing || state.disposed) return
+  if (state.refreshing || state.disposed || state.epoch !== projectLifecycleEpoch) return
   state.refreshing = true
   try {
     if (!(await isDirectory(join(root, MCPS_DIR)))) {
-      await disposeWorkspace(ctx, root)
+      if (!state.disposed && state.epoch === projectLifecycleEpoch) await disposeWorkspace(ctx, root)
       return
     }
     const servers = await scanWorkspaceMcp(root, (msg) => ctx.logger.warn?.(`mcp-skill-panel: ${msg}`))
-    // 扫描是异步的：期间插件可能已卸载（disposeWorkspace 置 disposed）→ 不得再同步/建行。
-    if (state.disposed) return
+    // 扫描是异步的：期间插件可能已卸载/换代（disposeWorkspace 置 disposed 或 epoch 变更）→
+    // 不得再同步/建行。
+    if (state.disposed || state.epoch !== projectLifecycleEpoch) return
     await syncRows(ctx, state, buildRows(root, servers))
   } finally {
     state.refreshing = false
@@ -352,13 +381,14 @@ function installProjectMcpVisibility(ctx: Context): () => void {
 
 /** 安装项目 MCP 运行时：会话挂载 + 常开过滤。返回整体释放函数。 */
 export function installProjectMcp(ctx: Context): () => void {
+  const epoch = ++projectLifecycleEpoch
   const disposers: Array<() => void> = []
   disposers.push(
     ctx.effect(() => {
       const off = rootContext(ctx).on('agent/created', (payload: { agent?: { session?: { header?: { cwd?: unknown } } } }): undefined => {
         const cwd = payload?.agent?.session?.header?.cwd
         if (typeof cwd !== 'string' || cwd.length === 0) return
-        void ensureWorkspace(ctx, cwd).catch((error) => {
+        void ensureWorkspace(ctx, cwd, epoch).catch((error) => {
           ctx.logger.warn?.(`mcp-skill-panel: 项目 MCP 挂载失败（${cwd}）: ${messageOf(error)}`)
         })
       })
@@ -368,6 +398,9 @@ export function installProjectMcp(ctx: Context): () => void {
   disposers.push(installProjectMcpVisibility(ctx))
   return () => {
     for (const dispose of disposers) dispose()
+    // 旧代释放器若晚于新安装运行：不碰新一代的工作区/归属表与代号（身份守卫）。
+    if (projectLifecycleEpoch !== epoch) return
+    projectLifecycleEpoch += 1
     // D-obs1：释放全部工作空间的 watcher / 去抖定时器与追踪表 —— 旧实现只解绑事件与过滤，
     // 旧 watcher 仍持旧 ctx，文件一改就经旧代 refresh 调已释放的 loader，且工作区表泄漏。
     for (const root of [...workspaces.keys()]) {
@@ -383,7 +416,7 @@ export function installProjectMcp(ctx: Context): () => void {
 
 /** 面板添加/外部修改项目 MCP 文件后，强制重扫该工作空间并同步挂载（幂等）。 */
 export async function remountWorkspace(ctx: Context, root: string): Promise<void> {
-  await ensureWorkspace(ctx, root)
+  await ensureWorkspace(ctx, root, projectLifecycleEpoch)
 }
 
 /**
@@ -421,6 +454,7 @@ export async function rebuildOwnersFromState(ctx: Context): Promise<void> {
           refreshTimer: undefined,
           refreshing: false,
           disposed: false,
+          epoch: 0,
         }
         workspaces.set(workspace, ws)
       }

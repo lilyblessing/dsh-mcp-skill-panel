@@ -793,11 +793,16 @@ function createConfigRoute(
         // B-obs4：重挂只在中间层三元组**实际变化**时发生 —— applyAutoManage 会释放/重装
         // 控制工具 → tools/change → 整段前缀缓存失效。旧判定只看字段是否出现：提交相同值
         // （或会被忽略的非法值）也会无谓重挂。
-        const prevMaster = catalogRuntime.autoManage
+        // 审查 BLOCK-1：新旧值必须都从**同一来源**（写入前的 persisted state）推导；若拿运行时
+        // 值作旧值，legacy 字段（如已不生效的 autoManage:false/hides:'disabled'）会让无关 POST
+        // 误判为「变化」并把常驻中间层拆掉。
         const routeKeyOf = (table: Record<string, boolean>): string =>
           JSON.stringify(Object.entries(table).sort(([a], [b]) => a.localeCompare(b)))
-        const prevRouteKey = routeKeyOf(catalogRuntime.autoManageByRoute)
-        const prevHides = catalogRuntime.middleLayerHides
+        const masterOf = (s: typeof state): boolean =>
+          typeof s.config?.autoManage === 'boolean' ? s.config.autoManage : catalogRuntime.autoManage
+        const prevMaster = masterOf(state)
+        const prevRouteKey = routeKeyOf(stateAutoManageByRoute(state))
+        const prevHides = stateMiddleLayerHides(state)
         if (typeof parsed.autoManage === 'boolean') {
           state.config.autoManage = parsed.autoManage
         }
@@ -827,7 +832,7 @@ function createConfigRoute(
         // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层无关；
         // 提交相同的 autoManage/覆盖表/隐藏范围或将被忽略的非法值，也不能顺带让用户付一次 miss。
         // 总开关与覆盖表任一变化都要重算挂载（覆盖表出现 true 项时即便总开关关也要挂）。
-        const master = typeof state.config.autoManage === 'boolean' ? state.config.autoManage : catalogRuntime.autoManage
+        const master = masterOf(state)
         const byRoute = stateAutoManageByRoute(state)
         const hides = stateMiddleLayerHides(state)
         if (master !== prevMaster || routeKeyOf(byRoute) !== prevRouteKey || hides !== prevHides) {

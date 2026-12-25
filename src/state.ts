@@ -139,7 +139,10 @@ function parseStateJson(text: string): StateFile {
 }
 
 export async function readState(): Promise<StateFile> {
-  if (stateCache) return stateCache
+  // 上次读取失败（stateReadError 非 null）时不吃缓存的 {}：重试读取，文件修复后即可自愈
+  // （网关下一轮/collect 下一次请求恢复；成功或再次失败都会刷新 stateReadError）。
+  if (stateCache && stateReadError === null) return stateCache
+  stateReadError = null
   let parsed: StateFile
   try {
     parsed = parseStateJson(await readFile(STATE_FILE, 'utf8'))

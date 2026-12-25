@@ -380,9 +380,9 @@ async function ensureEnabled(
  *
  * 使用场景：用户在面板关掉了某个 MCP，它从未运行过 → catalog 里没有它 →
  * `mcp_search(server=X)` 原本只能回 `found:false`（P1 实验失败的现场）。
- * 这里把它**临时拉起**（复用 `ensureEnabled`：真连接、真注册工具、登记 AI 归属）、
- * 等工具注册后采一次 schema 快照写进 catalog，再**显式放回关闭**
- * （不等回收器：搜索结果返回时它就该回到用户设定的状态）。
+ * 这里调 `ensureEnabled`（语义甲 Phase1：只做 `control.mountServer` 挂载 + 记 lastUsed，
+ * 不再临时启用/登记 AI owner，返回值恒 false；trace.wakeAdded 因此恒 false）、
+ * 等工具注册后采一次 schema 快照写进 catalog；不再需要「放回关闭」（server 由 mcpManager 常驻）。
  *
  * 失败缓存（TTL 5 分钟）：server 起不来时避免模型每次搜索都卡满超时。
  * 返回 null 表示"没采到"（未挂载 / 无工具 / 失败），调用方按无快照文案回。
