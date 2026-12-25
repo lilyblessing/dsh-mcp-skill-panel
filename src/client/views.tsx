@@ -8,7 +8,7 @@ import type { McpRow, McpView, SkillRow, SkillsView } from '../shared-types'
 import { AddSkillModal } from './add-skill'
 import { readCurrentSession, sessionField, withSessionParam } from '../session-scope'
 import { messageOf } from '../util'
-import { tokenHeaders } from './http'
+import { fetchPanelToken, tokenHeaders } from './http'
 import { PANEL_CSS } from './theme'
 
 interface Props {
@@ -418,7 +418,10 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
     (text: string, severe: boolean) => {
       setWarn({ text, severe })
       if (warnTimer.current) clearTimeout(warnTimer.current)
-      warnTimer.current = setTimeout(() => setWarn(null), CACHE_WARN_AUTO_DISMISS_MS)
+      warnTimer.current = setTimeout(() => {
+        warnTimer.current = null
+        setWarn(null)
+      }, CACHE_WARN_AUTO_DISMISS_MS)
     },
     [],
   )
@@ -474,10 +477,12 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
   const tokenPromise = React.useRef<Promise<string | null> | null>(null)
   const ensureToken = useCallback(() => {
     if (!tokenPromise.current) {
-      tokenPromise.current = fetch('/api/mcp-skill-panel/token')
-        .then((r) => r.json() as Promise<{ token?: string }>)
-        .then((b) => b?.token ?? null)
-        .catch(() => null)
+      const pending = fetchPanelToken()
+      tokenPromise.current = pending
+      // 负结果不入缓存：成功令牌进程内常驻；瞬时失败/缺 token 只影响本次调用，下次重试。
+      void pending.then((token) => {
+        if (token === null && tokenPromise.current === pending) tokenPromise.current = null
+      })
     }
     return tokenPromise.current
   }, [])
@@ -508,12 +513,16 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
     [t, loadMcp, loadSkills, ensureToken, currentSession],
   )
 
-  // 卸载清理：只清提示定时器。依赖沿用原批量清理 effect 的重建时机，保持警示条自动消失时点不变。
+  // 卸载清理：只清提示定时器。空依赖：只在真正卸载时清理一次，切换会话/语言不再提前
+  // 掐掉自动消失定时器（警示条仍按 CACHE_WARN_AUTO_DISMISS_MS 自动消失，也可手动关闭）。
   useEffect(
     () => () => {
-      if (warnTimer.current) clearTimeout(warnTimer.current)
+      if (warnTimer.current) {
+        clearTimeout(warnTimer.current)
+        warnTimer.current = null
+      }
     },
-    [t, loadMcp, loadSkills, ensureToken],
+    [],
   )
 
   const toggleSkill = (row: SkillRow) => {
@@ -607,7 +616,10 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
           <button
             type="button"
             onClick={() => {
-              if (warnTimer.current) clearTimeout(warnTimer.current)
+              if (warnTimer.current) {
+                clearTimeout(warnTimer.current)
+                warnTimer.current = null
+              }
               setWarn(null)
             }}
           >
@@ -960,10 +972,12 @@ function RouteOverridesCard(props: {
 let toolTokenPromise: Promise<string | null> | null = null
 function ensureToolToken(): Promise<string | null> {
   if (!toolTokenPromise) {
-    toolTokenPromise = fetch('/api/mcp-skill-panel/token')
-      .then((r) => r.json())
-      .then((b) => (b && typeof b.token === 'string' ? b.token : null))
-      .catch(() => null)
+    const pending = fetchPanelToken()
+    toolTokenPromise = pending
+    // 同上：null 不入缓存，避免一次瞬时失败后工具开关/行配置全部 401。
+    void pending.then((token) => {
+      if (token === null && toolTokenPromise === pending) toolTokenPromise = null
+    })
   }
   return toolTokenPromise
 }
@@ -1165,7 +1179,7 @@ function McpPanel(props: {
         loadMcp()
       })
       .finally(() => setToolBusy((prev) => ({ ...prev, [key]: false })))
-  }, [])
+  }, [loadMcp])
 
   const needle = serverFilter.trim().toLowerCase()
   const visibleRows = needle.length === 0

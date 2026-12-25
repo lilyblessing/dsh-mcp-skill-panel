@@ -7,7 +7,7 @@
  */
 import React, { useCallback, useRef, useState } from 'react'
 import { messageOf } from '../util'
-import { tokenHeaders } from './http'
+import { fetchPanelToken, tokenHeaders } from './http'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -246,10 +246,12 @@ export function AddSkillModal(props: Props): React.ReactElement {
   const tokenPromise = useRef<Promise<string | null> | null>(null)
   const ensureToken = useCallback(() => {
     if (!tokenPromise.current) {
-      tokenPromise.current = fetch('/api/mcp-skill-panel/token')
-        .then((r) => r.json() as Promise<{ token?: string }>)
-        .then((b) => b?.token ?? null)
-        .catch(() => null)
+      const pending = fetchPanelToken()
+      tokenPromise.current = pending
+      // 负结果不入缓存：瞬时失败/缺 token 时清掉本次缓存，下一次提交可重试。
+      void pending.then((token) => {
+        if (token === null && tokenPromise.current === pending) tokenPromise.current = null
+      })
     }
     return tokenPromise.current
   }, [])
