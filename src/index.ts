@@ -34,7 +34,6 @@
  * 下次启动 apply 早期由 syncPresetFiles() 经 configEditor 物化到 profile patch。
  */
 import Schema from '@deepseek-ai/schemastery'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -44,11 +43,11 @@ import type { Catalog, CatalogEntry } from './catalog'
 import { snapshotFromSchemas, serverOfMcp, loadCatalog, saveCatalog } from './catalog'
 import { hiddenForAssembly, type AssemblyGate } from './filter'
 import { installAgentRestrictHide } from './agent-hide'
-import type { McpControlCtx, McpCallController } from './mcpcall'
+import type { McpControlCtx } from './mcpcall'
 import { createMcpCallController, installMcpControlTools, inventoryTraceDiag } from './mcpcall'
 import { isMcpEntry, isOfficialManagerServerEntry, serverNameOf, mcpEntryConfig } from './mcp-entry'
 import { standingMcpEntries, findStandingEntryByServer, installedMcpRows, bindAgentPresetRegistry, presetScopeKeys } from './standing-rows'
-import { createGatewayState, disposeGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
+import { createGatewayState, disposeGatewayStateSync, ensureOpenMounts } from './gateway'
 import { mountOneServer, managedEntryFromConfig } from './middleware-mount'
 
 export { normalizeToolName, normalizeArguments, msgOf, gatewayCall } from './mcpcall'
@@ -59,11 +58,11 @@ export type { GatewayCallOpts, GatewayCallState } from './mcpcall'
 export { MCP_SEARCH_TOOL, MCP_CALL_TOOL, CONTROL_TOOL_NAMES } from './mcpcall'
 // 空查能力摘要表的口径文案（selftest 回归护栏：G3 —— hideAll 下不得宣称「对模型可见」）
 export { buildSummaryHeader } from './mcpcall'
-import type { McpView, SkillsView, McpRow, SkillRow } from './shared-types'
+import type { McpView, SkillsView } from './shared-types'
 import { createDomainCaches, getSchemasView, resolveCollectScopeKey, disposeCollectScope, type DomainCaches } from './collect'
 import { findPresetRowByServerName, type PresetMcpRow } from './preset-mcp'
 import { makeRoutes, setRowConfigApplyHook } from './routes'
-import { readState, writeState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute, stateMiddleLayerHides } from './state'
+import { readState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute } from './state'
 import { installRouteServices, resolveRoute, routeDecision, type RouteDecision, type RouteServices } from './model-route'
 import { syncPresetFiles } from './preset'
 import { applyPendingMcp } from './pending'
@@ -1023,7 +1022,6 @@ export function apply(ctx: Context, config: Config = {}): void {
       // 语义甲 Phase1：把全部 MCP server 一次性挂到官方 mcpManager（常驻）。时序注意：
       // apply() 同步期 ctx.mcpManager / ctx.loader.entries 可能尚未就绪 → 注入 mcpManager 后
       // 延迟一拍、实时重读 entries 再挂，避免早跑成空集（真 host e2e 实测的 0 挂载 bug）。
-      type MountSpec = { name: string; entry: Record<string, unknown> }
       /**
        * 一次幂等对账：只负责「把当前发现的、尚未挂载的 server 交给 mcpManager.register」。
        * - 不要求一次看全：启动时 preset registry 的 generation 往往晚于本插件 apply 完成，

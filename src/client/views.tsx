@@ -1086,9 +1086,6 @@ function McpPanel(props: {
   // 0.6.0「更多配置」：点开哪一行（null = 关闭）
   const [cfgRow, setCfgRow] = useState<McpRow | null>(null)
   const [serverFilter, setServerFilter] = useState('')
-  // 工具预算红线：与展示的数同源（toolsAllEnabled，口径见 BudgetCard）
-  const overBudget = state.toolBudget !== null && state.toolsAllEnabled > state.toolBudget
-
   /**
    * 批量启停（`POST /mcp/toolBulk`）。
    *

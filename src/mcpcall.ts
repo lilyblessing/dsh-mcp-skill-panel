@@ -17,13 +17,12 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Catalog, SearchHit } from './catalog'
 import { searchCatalog, listServer } from './catalog'
 import { isToolDisabled } from './tool-disable'
-import { dispatchInner, dispatchInnerDirect } from './inner-exec'
+import { dispatchInnerDirect } from './inner-exec'
 import { rootContext } from './util'
 import type { PresetMcpRow, PresetMcpClientConfig } from './preset-mcp'
 
@@ -31,8 +30,6 @@ import type { PresetMcpRow, PresetMcpClientConfig } from './preset-mcp'
 const REAPER_INTERVAL_MS = 10_000
 /** waitRegistered 轮询间隔（ms）。 */
 const REGISTER_POLL_MS = 50
-/** 默认注册 / 调用超时：60s。 */
-const DEFAULT_TOOL_TIMEOUT_MS = 60_000
 
 /**
  * 中间层两个模型工具的注册名。
@@ -326,7 +323,6 @@ function collectToolViews(ctx: Context, agent: Agent | undefined): Array<ToolVie
 
 async function ensureEnabled(
   control: McpControlCtx,
-  ctx: Context,
   state: ControllerState,
   serverName: string,
   entry: Entry,
@@ -433,7 +429,7 @@ async function collectInventory(
   const entryId = String(entry.id)
   let aiOwned = false
   try {
-    aiOwned = await ensureEnabled(caches, ctx, state, serverName, entry)
+    aiOwned = await ensureEnabled(caches, state, serverName, entry)
     trace.wakeAdded = aiOwned
     mark('ensureEnabled')
   } catch (error) {
@@ -1085,7 +1081,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
     async ensureEnabled(serverName): Promise<boolean> {
       const entry = caches.resolveEntry(serverName)
       if (!entry) throw new Error(`unknown MCP server "${serverName}"`)
-      return ensureEnabled(caches, ctx, state, serverName, entry)
+      return ensureEnabled(caches, state, serverName, entry)
     },
 
     isAiEnabled(serverName): boolean {
@@ -1148,7 +1144,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
 
       let aiOwned = false
       try {
-        aiOwned = await ensureEnabled(caches, ctx, state, serverName, entry)
+        aiOwned = await ensureEnabled(caches, state, serverName, entry)
       } catch (error) {
         return `启用 MCP server "${serverName}" 失败：${msgOf(error)}`
       }

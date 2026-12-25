@@ -314,7 +314,6 @@ export function configKeysToYamlText(config: Record<string, unknown>): string {
 
 /** SKILL.md frontmatter 的 disable-model-invocation 键注入/移除（kebab-case 是唯一合法形式）。 */
 export function setSkillFlag(text: string, value: boolean): string {
-  const nl = lineSep(text)
   const has = new RegExp(`^${DISABLE_KEY}:\\s*true\\s*$`, 'm').test(text)
   if (value && !has) {
     const m = /^---\s*(\r?\n)/.exec(text)

@@ -186,7 +186,7 @@ export interface EnsureOpenMountsResult {
  * listPresetMcpRows 按 presetId 全量列出行，挂载逐行决策。
  */
 export async function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Promise<EnsureOpenMountsResult> {
-  const { ctx, control, state } = deps
+  const { ctx, state } = deps
   const out: EnsureOpenMountsResult = { mounted: [], reused: [], skipped: [], skippedOfficial: [], unmounted: [], errors: [] }
   if (state.syncing) return out
   state.syncing = true
@@ -242,17 +242,13 @@ export async function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Pr
         const row = rows.find((r) => r.serverName === serverName)
         if (!row) continue
         if (intents[row.rowId]?.desired !== true) continue
-        let removed = false
         try {
           await ctx.loader.remove(entryId)
-          removed = true
         } catch (error) {
           // WARN-1：remove 失败不清账（瞬态失败下轮重试；行已失效时 loader.remove
           // 本身抛错——此时按「已不存在」处理，见下）。
           const msg = messageOf(error)
-          if (/not found|cannot resolve|no such|不存在|已失效|already removed/i.test(msg)) {
-            removed = true
-          } else {
+          if (!/not found|cannot resolve|no such|不存在|已失效|already removed/i.test(msg)) {
             ctx.logger.warn?.(`mcp-skill-panel: gateway unmount "${serverName}" failed, retry next round: ${msg}`)
             continue
           }
@@ -260,7 +256,6 @@ export async function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Pr
         state.entryIds.delete(serverName)
         state.mounts.delete(serverName)
         out.unmounted.push(serverName)
-        void removed
       }
     } catch {
       /* 意图读不到 → 跳过拆行，只走挂载真值表 */

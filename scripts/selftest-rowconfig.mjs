@@ -4,8 +4,7 @@
  * 覆盖真实的预设行形态（缩进 2/4）、已有 config 块、以及"键不存在需新建 config 块"。
  * 这是「更多配置」写盘路径的核心：写坏预设 = 打崩用户的组合树，所以必须先过这里。
  */
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -214,6 +213,3 @@ if (failed > 0) {
   process.exit(1)
 }
 console.log('\nrowconfig selftest: all checks passed')
-void readFileSync
-void writeFileSync
-void execFileSync

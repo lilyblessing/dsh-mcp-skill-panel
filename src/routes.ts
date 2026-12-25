@@ -37,7 +37,7 @@ import { resolveAgent, resolveCollectScopeKey, scopeKeySource, getSchemasView, m
 import { isMcpEntry, serverNameOf } from './mcp-entry'
 import { findStandingEntryById, standingDiag, findStandingEntryByServer } from './standing-rows'
 import { parseMcpServersJson, serversToPatchYaml } from './mcp-convert'
-import { remountWorkspace, projectServerOwner, getActiveWorkspace } from './project-mcp'
+import { projectServerOwner } from './project-mcp'
 import { disabledToolsOf, setToolDisabled, setToolsDisabledBulk, resolveToolBulkTargets } from './tool-disable'
 import type { McpCallController } from './mcpcall'
 import type { CatalogRuntime, Config } from './index'
