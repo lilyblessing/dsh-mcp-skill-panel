@@ -5,4 +5,4 @@
  * （dsh-agent-presets 等），而仓库 devDependencies 里那份不完整 → 自测直接
  * ERR_MODULE_NOT_FOUND。本入口只 re-export 纯文本函数，零宿主依赖。
  */
-export { setRowFlag, setRowConfigKeys, rowDisabledState, configValueToYaml, configSetToYaml, configKeysToYamlText, EDITABLE_CONFIG_KEYS, } from './preset';
+export { setRowFlag, setRowConfigKeys, rowDisabledState, configValueToYaml, configKeysToYamlText, EDITABLE_CONFIG_KEYS, } from './preset';

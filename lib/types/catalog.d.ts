@@ -10,6 +10,7 @@
  *   CatalogEntry.name 是完整工具 id（mcp__<server>__<tool>），description 一句话，
  *   parameters 是 JSON Schema 参数对象。
  */
+import type { ToolSchema } from './shared-types';
 /** 单个工具的目录条目（完整 id + 描述 + 参数 schema）。 */
 export interface CatalogEntry {
     name: string;
@@ -35,11 +36,7 @@ export declare function serverOfMcp(name: string): string | null;
  * 从 tools.schemas(scope) 的结果里，按 `mcp__<serverName>__` 前缀抽取该 server
  * 的全部工具条目。name 是完整工具 id；参数取原样 JSON Schema。
  */
-export declare function snapshotFromSchemas(schemas: ReadonlyArray<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>, serverName: string): CatalogEntry[];
+export declare function snapshotFromSchemas(schemas: ReadonlyArray<ToolSchema>, serverName: string): CatalogEntry[];
 /**
  * 关键词全文检索 top-K（P3 网关定稿：加权 B）。
  * 打分（bench `.scratch/mvt-5-search-bench.mjs` 实测定稿，加权 B）：
@@ -47,8 +44,11 @@ export declare function snapshotFromSchemas(schemas: ReadonlyArray<{
  * 参数名命中 3 / 公名 haystack（server/bare 拼接）substring 兜底 +1。
  * substring 而非 token 精确命中：中文连写（“读文件”）不切分也能命中。
  * 返回按分数降序（同分按 server、name 字典序稳定）的命中数组。
+ *
+ * @param keep - 可选的工具可见性谓词（C-obs1：工具级禁用等）。在**打分与 top-K 截断之前**
+ *   过滤候选，避免被禁用的高分工具占满 K 个名额、返回少于 K 条仍可用的工具。
  */
-export declare function searchCatalog(catalog: Catalog, query: string, limit?: number, scopedTo?: string): SearchHit[];
+export declare function searchCatalog(catalog: Catalog, query: string, limit?: number, scopedTo?: string, keep?: (toolName: string) => boolean): SearchHit[];
 /**
  * 列出某 server 的全部工具（精简：name + description；L2 无 schema）。
  * 分页：offset/limit（1..200，缺省 0/20；P3 网关定稿 limit=20）。
@@ -57,7 +57,7 @@ export declare function searchCatalog(catalog: Catalog, query: string, limit?: n
  * 只是能力表还没采过（用户关掉且从未运行过的行）。调用方据此区分三态并给出
  * 不同的 hint，而不是一律回 `found:false`（那正是 P1 实验失败的现场）。
  */
-export interface ServerListing {
+interface ServerListing {
     /** 已安装且有快照 */
     found: boolean;
     /** 该 server 有快照（tools 数组可能为空） */
@@ -75,3 +75,4 @@ export declare function listServer(catalog: Catalog, server: string, offset?: nu
 export declare function loadCatalog(dir: string): Promise<Catalog>;
 /** 原子写回 catalog（tmp + rename，0600）。调用方负责 mkdir。 */
 export declare function saveCatalog(dir: string, catalog: Catalog): Promise<void>;
+export {};

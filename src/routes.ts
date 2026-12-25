@@ -7,13 +7,13 @@
 import { randomBytes } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { Context } from '@deepseek-ai/cordis'
-import { mkdir, readFile, writeFile, rename, access } from 'node:fs/promises'
-import { basename, dirname, join, parse as parsePath } from 'node:path'
+import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
+import { dirname, join, parse as parsePath } from 'node:path'
 import { homedir } from 'node:os'
 import { readState, writeState, stateApplyMode, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget, type ApplyMode } from './state'
-import { setSkillFlag, rowDisabledState, isValidSkillName, buildSkillMd, EDITABLE_CONFIG_KEYS } from './preset'
+import { setSkillFlag, isValidSkillName, buildSkillMd, EDITABLE_CONFIG_KEYS } from './preset'
 import { pendingMcp, applyPendingMcp } from './pending'
-import { findPresetRowByEntryId, findPresetRowByServerName } from './preset-mcp'
+import { findPresetRowByEntryId, findPresetRowByServerName, presetDeclarationRowIdForRow } from './preset-mcp'
 import { gatewayServerOfEntryId } from './gateway'
 
 /**
@@ -28,16 +28,16 @@ async function findPresetRowByServerNameLike(ctx: Context, serverName: string) {
     if (!presetId) return undefined
     const row = await findPresetRowByServerName(ctx, presetId, serverName)
     if (!row) return undefined
-    return { presetId, row, presetPath: row.file }
+    return { presetId, row, presetRowId: row.presetRowId }
   } catch {
     return undefined
   }
 }
 import { resolveAgent, resolveCollectScopeKey, scopeKeySource, getSchemasView, mergeSchemas, collectMcp, collectSkills, confirmedSkills, pruneExpired, DOMAIN_TTL_MS, SKILL_TOGGLE_POLL_MS, type DomainCaches, type Deps } from './collect'
 import { isMcpEntry, serverNameOf } from './mcp-entry'
-import { findStandingEntryById, standingDiag, standingMcpEntries, findStandingEntryByServer } from './standing-rows'
-import { parseMcpServersJson, serversToPatchYaml, serversToRows, type McpServers, type McpRowConfig } from './mcp-convert'
-import { remountWorkspace, projectServerOwner, getActiveWorkspace } from './project-mcp'
+import { findStandingEntryById, standingDiag, findStandingEntryByServer } from './standing-rows'
+import { parseMcpServersJson, serversToPatchYaml } from './mcp-convert'
+import { projectServerOwner } from './project-mcp'
 import { disabledToolsOf, setToolDisabled, setToolsDisabledBulk, resolveToolBulkTargets } from './tool-disable'
 import type { McpCallController } from './mcpcall'
 import type { CatalogRuntime, Config } from './index'
@@ -54,6 +54,8 @@ const SKILL_TOGGLE_CONFIRM_MS = 5_000
 const PANEL_TOKEN = randomBytes(32).toString('hex')
 /** readBody 体积上限：防无界 body 累积（本地 DoS 向量）。 */
 const MAX_BODY_BYTES = 64 * 1024
+/** 行配置白名单：serverName + 可编辑 config 键（与 preset.EDITABLE_CONFIG_KEYS 同源）。 */
+const ROW_CONFIG_KEYS = ['serverName', ...EDITABLE_CONFIG_KEYS] as const
 /** `/models` 的 provider/模型目录 TTL（ms）。见 modelsCatalog 的取舍注释。 */
 const MODELS_TTL_MS = 60_000
 /** `/models` 单次抓取的时间上界（ms）。见 modelsCatalog 的超时注释：本端点是**开放读端点**，
@@ -192,8 +194,9 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
     entry = undefined
   }
   // 0.5.7：preset 行不在 loader 可达域，但 standing 树里有真句柄 —— 兜底取回后
-  // 走下面正常的 live 分支（entry.update / 意图持久化都以 entry.parent.tree.filename
-  // 为准），于是面板开关对 preset 行**当场生效**，不再是恒 pending 的空意图。
+  // 走下面正常的 live 分支（entry.update）当场生效，不再是恒 pending 的空意图。
+  // 0.1.7：意图持久化键不再是 `entry.parent.tree` 上的文件名（EntryTree 无该字段），
+  // 改按「所属预设声明行 id + 行 id」两级键（见下方 presetDeclarationRowIdForRow）。
   if (!entry) entry = findStandingEntryById(entryId)
   // rc.1 standing 组合兜底：preset 行不在 loader.entries/resolve 里（resolve 抛
   // "cannot resolve entry"）。行以 source:'preset' 进面板，开关走 state.json
@@ -207,24 +210,21 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
       (gwServer ? await findPresetRowByServerNameLike(ctx, gwServer).catch(() => undefined) : undefined) ??
       (await findPresetRowByEntryId(ctx, entryId).catch(() => undefined))
     if (found) {
-      const state = await readState()
-      state.mcp ??= {}
-      state.mcp[found.presetPath] ??= {}
-      // lastApplied 与 live 路径一致取文件实际状态（preset.ts:rowDisabledState），
-      // 读不到文件才回落 inventory 值（防 standing/文件漂移误判外部修改）。
-      let fileState: boolean | null = found.row.disabled
-      try {
-        const { rowDisabledState } = await import('./preset')
-        fileState = rowDisabledState(await readFile(found.presetPath, 'utf8'), found.row.rowId)
-      } catch {
-        fileState = found.row.disabled
+      // 0.1.7：预设没有文件（registry README.zh.md:46-48），lastApplied 以 inventory/live
+      // 的 enabled 反推（= 同一事实源，不再有文件可读、也没有「外部改文件」可检测）。
+      // 声明行反查不到（''）时只记内存队列与 state 之外的意图：不写 state（写 '' 键=脏数据）。
+      const declRowId = found.presetRowId
+      if (declRowId.length > 0) {
+        const state = await readState()
+        state.mcp ??= {}
+        state.mcp[declRowId] ??= {}
+        state.mcp[declRowId][found.row.rowId] = { desired: disabled, lastApplied: found.row.disabled }
+        await writeState(state)
       }
-      state.mcp[found.presetPath][found.row.rowId] = { desired: disabled, lastApplied: fileState }
-      await writeState(state)
       // 内存队列同样记录（pending 徽标 + 下次边界 applyPendingMcp 尝试 entry.update，
       // 行仍不可 resolve 时保留队列，见 pending.ts:50-53 行失效语义——此处反向：
       // 找不到才保留意图；若将来行回到 loader，边界可正常应用）。
-      pendingMcp.set(entryId, { entryId, file: found.presetPath, rowId: found.row.rowId, disabled })
+      pendingMcp.set(entryId, { entryId, file: declRowId.length > 0 ? declRowId : null, rowId: found.row.rowId, disabled })
       if (!disabled && deps.controller) {
         deps.controller.markUserEnabled(found.row.serverName)
       }
@@ -235,8 +235,8 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
         disabled,
         desired: disabled,
         running: found.row.running,
-        persisted: true,
-        file: found.presetPath,
+        persisted: declRowId.length > 0,
+        file: declRowId.length > 0 ? declRowId : null,
         applied: false,
         pending: true,
         // 网关行面板口径与 collect 一致（NIT-4）：collect 标 'gateway'，此处回 'gateway'。
@@ -267,7 +267,7 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
     state.projectMcp[projectWorkspace][serverName] = disabled
     await writeState(state)
     // 立即生效（项目行无「下次会话」语义：服务始终常驻，开关即实时切线）
-    await entry.update({ disabled })
+    // 语义甲：面板开关不再经 loader 启停（server 由启动 mount-all 常驻，避免与 mcpManager 双挂）。
     return {
       entryId,
       rowId,
@@ -286,28 +286,11 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
   // syncPresetFiles 物化预设。immediate（默认）保持原行为：下轮即生效（会 miss）。
   const deferred = mode === 'next-session'
   if (deferred) {
-    pendingMcp.set(entryId, { entryId, file: (entry.parent?.tree as { filename?: string } | undefined)?.filename ?? null, rowId, disabled })
-    // 0.6.0：意图必须**同时落盘**。原实现只进内存队列，于是"记了意图但没开新会话就重启"
-    // 的用户设置会静默丢失（applyStateResidue 的 desired 兜底因此也永远无输入）。
-    // 与 preset 兜底分支（本文件 :184-185）语义对齐：desired=用户意图，lastApplied=文件现值。
-    const presetFile = (entry.parent?.tree as { filename?: string } | undefined)?.filename
-    if (typeof presetFile === 'string' && presetFile.length > 0) {
-      try {
-        const st = await readState()
-        st.mcp ??= {}
-        st.mcp[presetFile] ??= {}
-        let fileState: boolean | null = null
-        try {
-          fileState = rowDisabledState(await readFile(presetFile, 'utf8'), rowId)
-        } catch {
-          fileState = null
-        }
-        st.mcp[presetFile][rowId] = { desired: disabled, lastApplied: fileState }
-        await writeState(st)
-      } catch (error) {
-        ctx.logger.warn?.(`mcp-skill-panel: persist pending intent for "${entryId}" failed: ${messageOf(error)}`)
-      }
-    }
+    // 0.1.7：意图键 = 所属预设声明行的 Loader 行 id（不再取 tree 上的文件名）。
+    const declRowId = presetDeclarationRowIdForRow(ctx, rowId)
+    pendingMcp.set(entryId, { entryId, file: declRowId ?? null, rowId, disabled })
+    // B-obs1：意图落盘统一由下方持久化段完成（一次 readState/writeState）。
+    // 此处原先先写一次、下方又写同值一次：成功 toggle 双倍落盘，且首写失败会被第二写覆盖返回语义。
   } else {
     pendingMcp.delete(entryId)
     // 0.6.0（关前补采能力表）：用户关掉一行后它就不再运行，schema 视图里随即没有它，
@@ -332,7 +315,7 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
         }
       }
     }
-    await entry.update({ disabled })
+    // 语义甲：面板开关不再经 loader 启停（server 由启动 mount-all 常驻，避免与 mcpManager 双挂）。
     // 用户手动打开（!disabled）：清除 AI 临时启用标记（aiEnabled/计数/lastUsed +
     // state.json ai owner）—— 转为「用户打开」语义：模型立即可见、回收器不再回收。
     // 用户手动关闭（disabled）：AI 标记保持原样（若原本 AI 启用中，回收器/失败恢复照常管理）。
@@ -340,24 +323,19 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
       deps.controller.markUserEnabled(serverNameOf(entry))
     }
   }
-  // 持久化：v0.1.1 起运行期绝不写预设文件（触发 dsh-agent-presets stamp 重挂事故）。
-  // 只把意图写入插件状态文件，由下次启动的 syncPresetFiles() 物化到预设文件。
-  const tree = entry.parent?.tree as { filename?: string } | undefined
-  const file = tree?.filename
-  let fileState: boolean | null = null
-  if (typeof file === 'string' && file.length > 0) {
-    try {
-      fileState = rowDisabledState(await readFile(file, 'utf8'), rowId)
-    } catch {
-      fileState = null
-    }
-  }
+  // 持久化：0.1.7 起运行期一律**不**直接写 profile patch（不碰预设声明行文件）；
+  // 只把意图写入插件状态文件，由下次启动的 syncPresetFiles() 走 configEditor 物化
+  //（config-editor 自带文件锁 + 原子写 + reconcileProfilePatches 热重载，
+  // 官方 settings 即此法）。键 = 所属预设声明行的 Loader 行 id + 行 id（两级）。
+  // 反查不到声明行（行不属于任何预设声明，如项目行/网关行）→ 不落盘，persisted=false。
+  const declRowId = presetDeclarationRowIdForRow(ctx, rowId)
   let persisted = false
-  if (typeof file === 'string' && file.length > 0) {
+  if (declRowId !== undefined) {
     const state = await readState()
     state.mcp ??= {}
-    state.mcp[file] ??= {}
-    state.mcp[file][rowId] = { desired: disabled, lastApplied: fileState }
+    state.mcp[declRowId] ??= {}
+    // lastApplied = 该行 live 现值（0.1.7 无文件可读；不再有「外部改文件」可检测）
+    state.mcp[declRowId][rowId] = { desired: disabled, lastApplied: entry.disabled === true }
     await writeState(state)
     persisted = true
   }
@@ -368,7 +346,7 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
     disabled,
     running: entry.fiber !== undefined,
     persisted,
-    file: file ?? null,
+    file: declRowId ?? null,
     applied: !deferred,
     pending: deferred,
   }
@@ -407,15 +385,6 @@ async function toggleSkill(deps: Deps, skillName: string, disabled: boolean, ses
   return { name: skillName, disabled, modelInvocable: !disabled, path: def.path, confirmed }
 }
 
-/* ── 添加 MCP（快速迁移）：mcpServers JSON → 全局 profile patch / 项目 .dsh/mcps ── */
-
-/**
- * 路由写文件队列：串行化 appendGlobalPatch / writeProjectMcp 的「读-改-写」。
- * 并发 POST（或多会话同时添加）若各自以旧内容为基底写盘，
- * 先写者的内容会被后写者整体覆盖丢失 → 全部走同一 Promise 链。
- */
-let fileWriteChain: Promise<unknown> = Promise.resolve()
-
 /** 0.6.0：配置合法性校验（UI 预校验与后端落盘共用同一套规则）。 */
 function validateRowConfig(config: Record<string, unknown>): void {
   const transport = config.transport === undefined ? undefined : String(config.transport)
@@ -453,34 +422,30 @@ function validateRowConfig(config: Record<string, unknown>): void {
 
 /**
  * 0.6.0：把配置意图写进 state.json（运行期唯一安全的写面）。
- * 结构：state.mcp[预设文件][行 id].config —— 启动早期由 syncPresetFiles 物化。
+ * 结构：state.mcp[预设声明行 id][行 id].config —— 启动早期由 syncPresetFiles 物化。
+ * 0.1.7：第二级键仍是行 id，第一级由「预设文件路径」改为「预设声明行的 Loader 行 id」。
  */
 async function writeRowConfigIntent(
   server: string,
   described: Record<string, unknown>,
   config: Record<string, unknown>,
 ): Promise<{ file: string; rowId: string; config: Record<string, unknown> }> {
-  const file = typeof described.file === 'string' ? described.file : null
+  const file = typeof described.presetRowId === 'string' ? described.presetRowId : null
   const rowId = typeof described.rowId === 'string' ? described.rowId : null
-  if (!file || !rowId) throw new Error(`无法定位该行的预设文件/行 id（server=${server}）`)
+  if (!file || !rowId) throw new Error(`无法定位该行的预设声明行/行 id（server=${server}）`)
   const state = await readState()
   state.mcp ??= {}
   state.mcp[file] ??= {}
   const prev = state.mcp[file][rowId]
-  // lastApplied 必须取**当前文件事实**，不能沿用面板快照（entry.disabled）。
-  // 2026-09-14 实测事故：codegraph 行没有 `disabled` 键 ⇒ rowDisabledState 返回 null，
-  // 而 entry.disabled 是 false；若把 false 记成 lastApplied，启动物化时 null !== false
-  // 被判成「文件被外部改过」→ 配置意图永不物化，且用户零提示。
-  let fileState: boolean | null = prev?.lastApplied ?? null
-  try {
-    fileState = rowDisabledState(await readFile(file, 'utf8'), rowId)
-  } catch {
-    /* 读盘失败：保留原值，启动物化会自行对齐 */
-  }
+  // lastApplied 语义（0.1.7）：不再是「文件现值」（预设没有文件），退化为「上次物化后的
+  // 启停值」—— 启动物化不再做外部修改比对（无文件可比），此字段仅供残留判定/回显。
+  // 历史教训保留（2026-09-14 codegraph 事故）：不要用**推断值**冒充事实值当比对基准；
+  // 当年「无 disabled 键 ⇒ null」与 live `false` 不等被误判成外部改动，配置意图永不物化。
+  const lastApplied: boolean | null = prev?.lastApplied ?? null
   state.mcp[file][rowId] = {
     // 启停意图沿用现值；配置意图记录本次完整配置（不含 configAppliedYaml → 触发物化）
     desired: prev?.desired ?? false,
-    lastApplied: fileState,
+    lastApplied,
     config,
   }
   await writeState(state)
@@ -489,11 +454,17 @@ async function writeRowConfigIntent(
 
 let rowConfigApplyHook: ((server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>) | null = null
 
-/** 由 index.ts 在 apply 里注入（热改 live entry 的 config）。 */
+/**
+ * 由 index.ts 在 apply 里注入（热改 live entry 的 config）；传 null 或调用返回的 disposer 可清除。
+ * 返回的释放函数只清「仍是传入的那份 hook」（防旧代卸载把新代刚注入的钩子抹掉）。
+ */
 export function setRowConfigApplyHook(
-  hook: (server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>,
-): void {
+  hook: ((server: string, config: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>) | null,
+): () => void {
   rowConfigApplyHook = hook
+  return () => {
+    if (rowConfigApplyHook === hook) rowConfigApplyHook = null
+  }
 }
 
 async function applyRowConfigToLive(
@@ -505,7 +476,7 @@ async function applyRowConfigToLive(
 }
 
 /** 0.6.0：描述某个 standing 行的**全量挂载配置**与运行态（只读；/debug/rowConfig 与配置编辑共用）。 */
-async function describeRow(server: string): Promise<Record<string, unknown>> {
+async function describeRow(ctx: Context, server: string): Promise<Record<string, unknown>> {
   const entry = findStandingEntryByServer(server)
   const out: Record<string, unknown> = {
     server,
@@ -514,26 +485,20 @@ async function describeRow(server: string): Promise<Record<string, unknown>> {
   }
   if (!entry) return out
   const cfg = (entry.options.config ?? {}) as Record<string, unknown>
-  const keep = ['serverName', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError']
   const safe: Record<string, unknown> = {}
-  for (const k of keep) if (cfg[k] !== undefined) safe[k] = cfg[k]
+  for (const k of ROW_CONFIG_KEYS) if (cfg[k] !== undefined) safe[k] = cfg[k]
   out.entryId = String(entry.id)
   out.rowId = entry.options.id ?? null
   out.disabled = entry.disabled === true
   out.running = entry.fiber !== undefined
   out.config = safe
   out.configKeys = Object.keys(cfg)
-  // 预设文件里的声明（与 live 对比，判断是否有 drift）
-  const tree = entry.parent?.tree as { filename?: string } | undefined
-  out.file = tree?.filename ?? null
-  if (typeof out.file === 'string' && out.file.length > 0) {
-    try {
-      const text = await readFile(out.file, 'utf8')
-      out.fileHasCwd = /^\s*cwd:\s*/m.test(text) ? 'file-has-cwd-line' : 'no-cwd-in-file'
-    } catch (error) {
-      out.fileError = messageOf(error)
-    }
-  }
+  // 0.1.7：预设没有独立文件，取消「与文件里的声明对比」的 drift 读数
+  //（旧字段 out.file / fileHasCwd / fileError 依赖预设组合文件路径，已无物化对象）。
+  // 声明行的定位改走 state.json 的同款键（预设声明行 id + 行 id 两级）。
+  out.presetRowId = String(entry.options.id ?? '').length > 0
+    ? (presetDeclarationRowIdForRow(ctx, String(entry.options.id ?? '')) ?? null)
+    : null
   return out
 }
 
@@ -605,138 +570,6 @@ function maskDescribed(described: Record<string, unknown>): Record<string, unkno
   const config = described.config
   if (config === null || typeof config !== 'object' || Array.isArray(config)) return described
   return { ...described, config: maskSecrets(config as Record<string, unknown>) }
-}
-
-/**
- * 定位 profile 的用户 patch 层（<profile>/cordis.patch.yml）。
- * 根树 backing 文件是 <profile>/cordis.yml（每次启动重置为 []），
- * patch 与其同目录；从任一 root 树 entry 的 tree.filename 反推。
- */
-function profilePatchPath(ctx: Context): string {
-  for (const entry of ctx.loader.entries()) {
-    const tree = entry.parent?.tree as { filename?: string } | undefined
-    const file = tree?.filename
-    if (typeof file === 'string' && basename(file) === 'cordis.yml') return join(dirname(file), 'cordis.patch.yml')
-  }
-  throw new Error('无法定位 profile 补丁文件 cordis.patch.yml（未找到 cordis.yml 根树；请确认 profile 已正常挂载后重试）')
-}
-
-/** 已存在检查：loader 存活行、standing 行或 patch 文本里已有同 id。 */
-function existingRowIds(ctx: Context, patchText: string): Set<string> {
-  const ids = new Set<string>()
-  // 0.6.6：必须同时看 standing 行。preset 行不在 loader 里（rc.1 起），只查 loader 会把
-  // 已安装的 server 全判成"不存在" → mcp/add 写出重复行 → serverName 同 scope 冲突。
-  for (const entry of [...ctx.loader.entries(), ...standingMcpEntries()]) {
-    if (!isMcpEntry(entry)) continue
-    ids.add(String(entry.options.id))
-  }
-  for (const line of patchText.split(/\r?\n/)) {
-    const m = /^\s*-?\s*id:\s*([^\s]+)\s*$/.exec(line)
-    if (m) ids.add(m[1])
-  }
-  return ids
-}
-
-/** 追加 `- insert:` patch 块到 profile cordis.patch.yml（串行排队 + 原子写 + 跟随原换行风格）。 */
-function appendGlobalPatch(ctx: Context, yamlBlock: string): Promise<{ file: string }> {
-  // 读-改-写整体进入全局写队列：并发请求下后到者基于先到者的写盘结果继续。
-  const run = fileWriteChain.then(async () => {
-    const file = profilePatchPath(ctx)
-    const existing = await readFile(file, 'utf8').catch(() => '')
-    const sep = existing.includes('\r\n') ? '\r\n' : '\n'
-    const text = existing.length > 0 && !existing.endsWith('\n') ? existing + sep : existing
-    const next = text + yamlBlock.replace(/\r?\n/g, sep)
-    await writeFile(`${file}.tmp`, next, 'utf8')
-    await rename(`${file}.tmp`, file)
-    return { file }
-  })
-  // 链尾兜底：单次失败不阻塞后续排队请求
-  fileWriteChain = run.catch(() => undefined)
-  return run
-}
-
-/** 把 servers 合并写入 <workspace>/.dsh/mcps/mcp.json（新建 server 覆盖同名旧值；读-改-写串行化）。 */
-function writeProjectMcp(workspace: string, servers: McpServers): Promise<{ file: string }> {
-  // 同一工作区并发 add 的场景（多会话）：排队保证 merge 基底是最新内容，不丢更新。
-  const run = fileWriteChain.then(async () => {
-    const mcpsDir = join(workspace, '.dsh', 'mcps')
-    const file = join(mcpsDir, 'mcp.json')
-    await mkdir(mcpsDir, { recursive: true })
-    let existing: Record<string, unknown> = {}
-    try {
-      const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed as Record<string, unknown>
-    } catch {
-      // 文件不存在或损坏：从空对象重建
-    }
-    let map: Record<string, unknown> = {}
-    if (existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)) {
-      map = existing.mcpServers as Record<string, unknown>
-    }
-    for (const [name, server] of Object.entries(servers)) map[name] = server
-    const payload = { ...existing, mcpServers: map }
-    await writeFile(`${file}.tmp`, JSON.stringify(payload, null, 2), 'utf8')
-    await rename(`${file}.tmp`, file)
-    return { file }
-  })
-  fileWriteChain = run.catch(() => undefined)
-  return run
-}
-
-/** 全局添加：写入 profile patch + 立即挂载到 loader（粘贴即用，重启由 patch 承接）。 */
-async function addGlobalMcp(ctx: Context, servers: McpServers): Promise<{ file: string; added: number; skipped: string[] }> {
-  const file = profilePatchPath(ctx)
-  const patchText = await readFile(file, 'utf8').catch(() => '')
-  const existingIds = existingRowIds(ctx, patchText)
-  const toAdd = new Map<string, McpRowConfig>()
-  const skipped: string[] = []
-  for (const row of serversToRows(servers)) {
-    if (existingIds.has(row.id)) {
-      skipped.push(String(row.config.serverName))
-      continue
-    }
-    toAdd.set(row.id, row)
-  }
-  const rows = [...toAdd.values()]
-  if (rows.length === 0) return { file, added: 0, skipped }
-  // 先挂载后落盘：挂载失败（如 serverName 全局唯一冲突）不应污染 patch
-  const mounted: Array<McpRowConfig> = []
-  for (const row of rows) {
-    try {
-      await ctx.loader.create(row)
-      mounted.push(row)
-    } catch (error) {
-      skipped.push(String(row.config.serverName))
-      ctx.logger.warn?.(`mcp-skill-panel: 全局 MCP "${row.config.serverName}" 挂载失败: ${messageOf(error)}`)
-    }
-  }
-  if (mounted.length === 0) return { file, added: 0, skipped }
-  await appendGlobalPatch(ctx, serversToPatchYaml(serversFromRows(mounted)))
-  return { file, added: mounted.length, skipped }
-}
-
-/** 从已挂载行重建 McpServers（落盘 patch 用；避免把未挂载成功的行写进去）。 */
-function serversFromRows(rows: McpRowConfig[]): McpServers {
-  const servers: McpServers = {}
-  for (const row of rows) {
-    const config = row.config as unknown as McpServerConfigLike
-    servers[config.serverName] = config as McpServers[string]
-  }
-  return servers
-}
-
-/** mcp-convert 的 McpServerConfig 最小形状（落盘重建用，字段与行 config 一致）。 */
-interface McpServerConfigLike {
-  serverName: string
-  transport: 'stdio' | 'streamable-http'
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  cwd?: string
-  url?: string
-  headers?: Record<string, string>
-  toolCallTimeoutMs?: number
-  failOnStartupError?: boolean
 }
 
 /* ── 添加 Skill（项目/全局） ───────────────────────────────────────────── */
@@ -813,13 +646,18 @@ const modelsCache: {
   fetchedAt: number | null
   providers: ProviderCatalogEntry[] | null
   inflight: Promise<ProviderCatalogEntry[]> | null
-} = { fetchedAt: null, providers: null, inflight: null }
+  /** 抓取启动序号（单调递增）与已写入缓存的最大启动序号（B-obs5：只允许同序或更新的抓取写缓存）。 */
+  startedSeq: number
+  acceptedSeq: number
+} = { fetchedAt: null, providers: null, inflight: null, startedSeq: 0, acceptedSeq: 0 }
 
 /** 清空目录缓存（**仅供自测**：TTL 命中 / 失效 / 超时三条路径在 Node 侧的唯一入口）。 */
 export function __resetModelsCache(): void {
   modelsCache.fetchedAt = null
   modelsCache.providers = null
   modelsCache.inflight = null
+  modelsCache.startedSeq = 0
+  modelsCache.acceptedSeq = 0
 }
 
 /** 超时哨兵：`Promise.race` 无法把「超时」与「抓取真的返回空目录」区分开，故用唯一对象标记。 */
@@ -837,13 +675,18 @@ function fetchDeadline(ms: number): Promise<typeof MODELS_FETCH_TIMEOUT> {
 
 /** 发起一次真实抓取并登记为在飞（单飞）。返回登记进 `modelsCache.inflight` 的那个 promise。 */
 function startModelsFetch(llm: RouteServices['llm']): Promise<ProviderCatalogEntry[]> {
+  const seq = ++modelsCache.startedSeq
   const fetch = fetchProviderCatalog(llm).then((providers) => {
     // **迟到结果也写缓存**：本次抓取可能已因超时被调用方放弃，但抓回来的目录仍是新鲜读数，
     // 后续请求直接命中即可（超时只是一次请求的返回语义，不是「这次抓取作废」）。
-    // 若超时窗口内又发起了新抓取，则后完成者覆盖先完成者 —— 两者都是真实读数，
-    // 不构成竞态缺陷（不存在「写进过期数据」的路径：写缓存同时会刷新 fetchedAt）。
-    modelsCache.providers = providers
-    modelsCache.fetchedAt = Date.now()
+    // B-obs5：只允许启动序号 >= 已接受序号的抓取写缓存 —— 超时后已有新抓取（B）接手并先
+    // 完成写盘时，更早启动的 A 迟到 resolve 不得再用旧读数覆盖新结果并续 60s TTL。
+    // 无接手时（acceptedSeq 仍小于 A 的 seq）迟到结果照常写缓存，保留原语义。
+    if (seq >= modelsCache.acceptedSeq) {
+      modelsCache.acceptedSeq = seq
+      modelsCache.providers = providers
+      modelsCache.fetchedAt = Date.now()
+    }
     return providers
   })
   // 只清自己那一份在飞标记：超时路径会先清空 inflight，下一个请求可能已经建了新的抓取，
@@ -902,6 +745,349 @@ export async function modelsCatalog(
   return { providers: raced, cached: false, fetchedAt: modelsCache.fetchedAt }
 }
 
+/** 中间层运行态三字段的同一投影（/config GET、/config POST、/models 共用）。 */
+function autoManageView(runtime: CatalogRuntime, state: Awaited<ReturnType<typeof readState>>) {
+  return {
+    autoManage: runtime.autoManage,
+    autoManageByRoute: stateAutoManageByRoute(state),
+    autoManageMounted: runtime.autoManageMounted,
+  }
+}
+
+/** /config 端点：读/写中间层运行态、按模型覆盖表、applyMode 与工具预算（写操作需令牌）。 */
+function createConfigRoute(
+  caches: DomainCaches,
+  catalogRuntime: CatalogRuntime,
+  config: Config,
+): (req: Req, res: Res) => void {
+  const { invalidateMcp } = caches
+  return handleAny([
+    {
+      method: 'GET',
+      run: async () => {
+        const state = await readState()
+        return {
+          // P3b：按模型分流的回显。autoManageMounted = 中间层**已实际挂载**
+          // （总开关关但覆盖表有 true 项时为 true，与 autoManage 不是一回事）。
+          ...autoManageView(catalogRuntime, state),
+          middleLayerHides: stateMiddleLayerHides(state),
+          applyMode: stateApplyMode(state),
+          configAutoManage: config.autoManage ?? null,
+          toolBudget: stateToolBudget(state) ?? null,
+          // 语义甲 Phase2：闲置卸载当前生效开关（含持久化/运行期一致性由运行时字段回显）。
+          idleUnload: catalogRuntime.idleUnload,
+          keepAliveMs: catalogRuntime.keepAliveMs,
+        }
+      },
+    },
+    {
+      method: 'POST',
+      run: async (req) => {
+        const parsed = JSON.parse((await readBody(req)) || '{}') as {
+          autoManage?: boolean
+          /** 单条覆盖项：key 为 provider 或 provider/model；value null=删除该项（继承总开关）。 */
+          routeOverride?: { key?: string; value?: boolean | null }
+          applyMode?: ApplyMode
+          middleLayerHides?: 'disabled' | 'all'
+          toolBudget?: number | null
+          /** 语义甲 Phase2 闲置卸载开关（boolean；只启停 reaper，不重挂中间层）。 */
+          idleUnload?: boolean
+        }
+        const state = await readState()
+        state.config ??= {}
+        // B-obs4：重挂只在中间层三元组**实际变化**时发生 —— applyAutoManage 会释放/重装
+        // 控制工具 → tools/change → 整段前缀缓存失效。旧判定只看字段是否出现：提交相同值
+        // （或会被忽略的非法值）也会无谓重挂。
+        // 审查 BLOCK-1：新旧值必须都从**同一来源**（写入前的 persisted state）推导；若拿运行时
+        // 值作旧值，legacy 字段（如已不生效的 autoManage:false/hides:'disabled'）会让无关 POST
+        // 误判为「变化」并把常驻中间层拆掉。
+        const routeKeyOf = (table: Record<string, boolean>): string =>
+          JSON.stringify(Object.entries(table).sort(([a], [b]) => a.localeCompare(b)))
+        const masterOf = (s: typeof state): boolean =>
+          typeof s.config?.autoManage === 'boolean' ? s.config.autoManage : catalogRuntime.autoManage
+        const prevMaster = masterOf(state)
+        const prevRouteKey = routeKeyOf(stateAutoManageByRoute(state))
+        const prevHides = stateMiddleLayerHides(state)
+        if (typeof parsed.autoManage === 'boolean') {
+          state.config.autoManage = parsed.autoManage
+        }
+        if (parsed.routeOverride && typeof parsed.routeOverride.key === 'string' && parsed.routeOverride.key.length > 0) {
+          const table = (state.config.autoManageByRoute ??= {})
+          const value = parsed.routeOverride.value
+          // null / 非布尔 = 「继承总开关」，即从表里删掉这一项（而不是写 false）
+          if (typeof value === 'boolean') table[parsed.routeOverride.key] = value
+          else delete table[parsed.routeOverride.key]
+          // 空表即删：state.json 里不留空对象（空表 == 旧行为，见 state.ts 注释）
+          if (Object.keys(table).length === 0) delete state.config.autoManageByRoute
+        }
+        if (parsed.middleLayerHides === 'disabled' || parsed.middleLayerHides === 'all') {
+          state.config.middleLayerHides = parsed.middleLayerHides
+        }
+        if (parsed.applyMode === 'immediate' || parsed.applyMode === 'next-session') {
+          state.config.applyMode = parsed.applyMode
+        }
+        // 工具预算：null = 清除（不提示）；只接受 >0 的有限数，其余忽略（保持原值）
+        if (parsed.toolBudget === null) {
+          delete state.config.toolBudget
+        } else if (typeof parsed.toolBudget === 'number' && Number.isFinite(parsed.toolBudget) && parsed.toolBudget > 0) {
+          state.config.toolBudget = Math.round(parsed.toolBudget)
+        }
+        if (typeof parsed.idleUnload === 'boolean') {
+          state.config.idleUnload = parsed.idleUnload
+        }
+        await writeState(state)
+        // 只有中间层实际生效值变化才重挂：applyAutoManage 会 dispose/register 控制工具，
+        // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层无关；
+        // 提交相同的 autoManage/覆盖表/隐藏范围或将被忽略的非法值，也不能顺带让用户付一次 miss。
+        // 总开关与覆盖表任一变化都要重算挂载（覆盖表出现 true 项时即便总开关关也要挂）。
+        const master = masterOf(state)
+        const byRoute = stateAutoManageByRoute(state)
+        const hides = stateMiddleLayerHides(state)
+        if (master !== prevMaster || routeKeyOf(byRoute) !== prevRouteKey || hides !== prevHides) {
+          catalogRuntime.applyAutoManage(master, byRoute, hides)
+        }
+        // 闲置卸载开关：只启停 reaper（不重挂中间层、不触发 tools/change）；与 state 持久化值一致时无操作。
+        if (typeof parsed.idleUnload === 'boolean' && parsed.idleUnload !== catalogRuntime.idleUnload) {
+          catalogRuntime.setIdleUnload(parsed.idleUnload)
+        }
+        // 面板视图是 60s 缓存：不失效的话用户点了「设置」要等一轮轮询才看到变化
+        // （工具预算同理，与中间层无关但同批失效）。
+        invalidateMcp()
+        return {
+          ...autoManageView(catalogRuntime, state),
+          middleLayerHides: stateMiddleLayerHides(state),
+          applyMode: stateApplyMode(state),
+          toolBudget: stateToolBudget(state) ?? null,
+          idleUnload: catalogRuntime.idleUnload,
+          keepAliveMs: catalogRuntime.keepAliveMs,
+        }
+      },
+    },
+  ], true)
+}
+
+/** /debug 端点（只读）：catalog 规模、scope 诊断、宿主 L1/standing/网关/回收器/控制层运行态。 */
+function createDebugRoute(
+  ctx: Context,
+  caches: DomainCaches,
+  catalogRuntime: CatalogRuntime,
+): (req: Req, res: Res) => void {
+  return handle('GET', async () => {
+    const catalog: Record<string, { tools: number; fetchedAt: number; source: string }> = {}
+    for (const [server, info] of Object.entries(catalogRuntime.catalog)) {
+      catalog[server] = { tools: info.tools.length, fetchedAt: info.fetchedAt, source: info.source }
+    }
+    // P5（D5）：网关挂载面（无 secrets；lastCheck 仅计数 detail）。
+    let gateway: { mounted: string[]; lastCheck: { at: number; ok: boolean; detail: string } | null } | undefined
+    // 0.5.8：临时启用控制器的 aiOwned 集合（回收器唯一作用域）+ 回收器每轮判定输入。
+    let controller: { aiOwned: Array<{ server: string; refCount: number; lastUsed: number; idleMs: number }> } | undefined
+    // 0.6.3：按需能力表采集的阶段痕迹。
+    let inventory: unknown
+    try {
+      const { gatewayStateForDebug, controllerStatusForDebug, inventoryTraceForDebug } = await import('./index')
+      gateway = gatewayStateForDebug()
+      controller = controllerStatusForDebug()
+      // 0.6.3：能力表采集的逐阶段痕迹（采空时唯一的定位手段）
+      inventory = inventoryTraceForDebug()
+    } catch {
+      gateway = undefined
+      controller = undefined
+    }
+    let reaper: unknown
+    let counters: unknown
+    try {
+      const { reaperDiagnostics, controllerCounters } = await import('./mcpcall')
+      reaper = reaperDiagnostics()
+      counters = controllerCounters()
+    } catch {
+      reaper = undefined
+      counters = undefined
+    }
+    // HTTP 路径 scope 诊断（2026-08-27 filesystem「无工具」取证）：
+    // 复现 collectMcp 的 scope 解析 + schemas 视图，确认 key 是否命中 standing 层链。
+    const scopeDiag: Record<string, unknown> = { error: null }
+    try {
+      const scopeKey = await resolveCollectScopeKey(ctx, undefined)
+      const scoped = scopeKey ? getSchemasView(ctx, caches, scopeKey, DOMAIN_TTL_MS) : []
+      const globalView = getSchemasView(ctx, caches, undefined, DOMAIN_TTL_MS)
+      const merged = scopeKey ? mergeSchemas(scoped, globalView) : scoped
+      const mcpNames = merged
+        .map((s) => String(s?.name ?? ''))
+        .filter((name) => name.startsWith('mcp__'))
+      const scopedMcp = scoped.map((s) => String(s?.name ?? '')).filter((name) => name.startsWith('mcp__'))
+      const globalMcp = globalView.map((s) => String(s?.name ?? '')).filter((name) => name.startsWith('mcp__'))
+      scopeDiag.scopeKeyType = scopeKey ? typeof scopeKey : null
+      scopeDiag.scopeKeySource = scopeKeySource()
+      scopeDiag.scopedTotal = scoped.length
+      scopeDiag.scopedMcpTools = scopedMcp.length
+      scopeDiag.globalTotal = globalView.length
+      scopeDiag.globalMcpTools = globalMcp.length
+      scopeDiag.mergedMcpTools = mcpNames.length
+      scopeDiag.scopedMcpSample = scopedMcp.slice(0, 20)
+      scopeDiag.globalMcpSample = globalMcp.slice(0, 20)
+    } catch (error) {
+      scopeDiag.error = messageOf(error)
+    }
+    // 语义甲：旧遮蔽子系统已移除（隐藏由 restrict 负责），/debug 不再输出 sdkMasking/ptcMasking。
+    // L1（0.2.3 预适配）：宿主官方按需加载 loader 工具探测 —— 从当前能力表
+    // 扫 `mcp__<server>__load_tools`；非空即宿主已启用官方 L1（面板的装配
+    // 过滤与 T2 守卫对其全量放行，见 filter.ts isL1LoaderTool）。
+    const l1LoaderTools: string[] = []
+    for (const info of Object.values(catalogRuntime.catalog)) {
+      for (const tool of info.tools) {
+        const name = String(tool.name ?? '')
+        if (name.startsWith('mcp__') && name.endsWith('__load_tools')) l1LoaderTools.push(name)
+      }
+    }
+    return {
+      diag: catalogRuntime.diag,
+      catalog,
+      scopeDiag,
+      l1: { loaderTools: l1LoaderTools, loaderToolCount: l1LoaderTools.length },
+      // 0.5.7：preset 行句柄来源的自证读数。`mountsSeen: 0` + `apiAvailable: true`
+      // = 宿主 livePresetMounts() 看不到挂载（模块身份错位或宿主未挂 preset）；
+      // `lastRowCount` 应为 preset 里的 MCP 行数（本机 10）。
+      standingDiag: standingDiag(),
+      ...(controller ? { controllerStatus: controller } : {}),
+      ...(inventory !== undefined ? { inventoryTrace: inventory } : {}),
+      ...(reaper !== undefined ? { reaper } : {}),
+      ...(counters !== undefined ? { counters } : {}),
+      ...(gateway ? { gateway } : {}),
+    }
+  })
+}
+
+/**
+ * 0.6.0「更多配置」：读/写某个 MCP 行的**挂载配置**（cwd/command/args/env/url/headers…）。
+ * 
+ * 动机：面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
+ * codegraph 这类按 cwd 认项目的 MCP 一旦缺 cwd 就表现为"行在跑却零工具"。
+ * 
+ * 三段式（与 toggle 的架构一致，铁律不破）：
+ *   ① 立即生效：热改 live entry 的 config（实测干净：entry.update({config}) 不丢行）；
+ *   ② 意图落盘：写 state.json（运行期唯一安全的写面）；
+ *   ③ 启动物化：syncPresetFiles 在 apply 早期把意图写进预设行。
+ */
+function createRowConfigRoute(ctx: Context, caches: DomainCaches): (req: Req, res: Res) => void {
+  const { invalidateMcp } = caches
+  return handleAny([
+    {
+      method: 'GET',
+      run: async (req) => {
+        const q = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
+        const server = (q.get('server') ?? '').trim()
+        if (!server) throw new Error('server is required')
+        const described = await describeRow(ctx, server)
+        // P1-1：GET 无令牌即回传 → 回传体脱敏（真值只在写侧与服务端内部流转）
+        return { ...maskDescribed(described), editableKeys: EDITABLE_CONFIG_KEYS }
+      },
+    },
+    {
+      method: 'POST',
+      run: async (req) => {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          server?: string
+          set?: Record<string, unknown>
+          unset?: string[]
+          apply?: boolean
+        }
+        const server = String(body.server ?? '').trim()
+        if (!server) throw new Error('server is required')
+        const described = await describeRow(ctx, server)
+        if (described.entryFound !== true) throw new Error(`standing 行未找到：${server}`)
+        const badKeys = [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].filter(
+          (k) => !(EDITABLE_CONFIG_KEYS as readonly string[]).includes(k),
+        )
+        if (badKeys.length > 0) throw new Error(`不允许的配置键：${badKeys.join(', ')}`)
+
+        // 合并成新的完整配置：live 现值 → 应用 set/unset
+        // （described 在此必须是**未脱敏的真值**，否则一次只改 cwd 的保存会把
+        //   env/headers 整体写成占位符 → 真 secrets 被抹掉）
+        const live = (described.config ?? {}) as Record<string, unknown>
+        let nextConfig: Record<string, unknown> = { ...live }
+        for (const key of body.unset ?? []) delete nextConfig[key]
+        for (const [key, value] of Object.entries(body.set ?? {})) nextConfig[key] = value
+        // F3b：回显里的占位符 = 「保留原值」（面板整表单回写时不许抹掉真 secrets）
+        nextConfig = unmaskEcho(nextConfig, live)
+        validateRowConfig(nextConfig)
+
+        // ② 意图落盘（运行期唯一安全的写面）
+        await writeRowConfigIntent(server, described, nextConfig)
+
+        // ① 立即生效（apply:false 可跳过，用于"只记意图、下次重启生效"）
+        const applied =
+          body.apply === false
+            ? { ok: false, error: 'skipped (apply:false)' }
+            : await applyRowConfigToLive(server, nextConfig)
+        invalidateMcp()
+        // P1-1：after 回显同样脱敏（能证明「写入生效」而不把 secrets 回吐给调用方）
+        return { ok: true, server, applied, after: maskDescribed(await describeRow(ctx, server)) }
+      },
+    },
+  ], true)
+}
+
+/**
+ * 0.6.0 取证用（只读）：读某 server 行的**全量挂载配置**（含 cwd/command/args/env）。
+ * 
+ * 面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
+ * codegraph 这类按 cwd 认项目的 MCP，配置错在哪正是靠这个端点定位的
+ * （症状：行"在跑"却零工具，因为没有 cwd → 子进程在会话工作区找不到索引）。
+ * 同时附带模块身份读数（模块私有 WeakMap 若错位会静默失联）。
+ */
+function createDebugRowConfigRoute(ctx: Context): (req: Req, res: Res) => void {
+  return handleAny([
+    {
+      method: 'GET',
+      run: async (req) => {
+        const q = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
+        const server = (q.get('server') ?? '').trim()
+        if (!server) throw new Error('server is required')
+        return maskDescribed(await describeRow(ctx, server))
+      },
+    },
+    {
+      // 写入（取证用）：把 config 增删改到 standing 行上，观察是否干净重启。
+      // body: { server: string, set?: Record<string,unknown>, unset?: string[], update?: boolean }
+      // `update:false` 只回报将要写入的内容（dry-run），不碰运行时。
+      method: 'POST',
+      run: async (req) => {
+        const body = JSON.parse((await readBody(req)) || '{}') as {
+          server?: string
+          set?: Record<string, unknown>
+          unset?: string[]
+          update?: boolean
+        }
+        const server = String(body.server ?? '').trim()
+        if (!server) throw new Error('server is required')
+        const entry = findStandingEntryByServer(server)
+        if (!entry) throw new Error(`standing 行未找到：${server}`)
+        const before = await describeRow(ctx, server)
+        const live = (entry.options.config ?? {}) as Record<string, unknown>
+        let next: Record<string, unknown> = { ...live }
+        for (const key of body.unset ?? []) delete next[key]
+        for (const [key, value] of Object.entries(body.set ?? {})) next[key] = value
+        // F3b：同 /mcp/rowConfig —— 基底是 live 真值，占位符即「保留原值」
+        // （dry-run 的 willWrite 仍走 maskSecrets，不回吐真值：F3 已定边界不动）
+        next = unmaskEcho(next, live)
+        const rejected = Object.keys(next).filter((k) => !(ROW_CONFIG_KEYS as readonly string[]).includes(k))
+        if (rejected.length > 0) throw new Error(`不允许的配置键：${rejected.join(', ')}`)
+        if (body.update === false) return { dryRun: true, before: maskDescribed(before), willWrite: maskSecrets(next) }
+        let updateError: string | null = null
+        try {
+          await entry.update({ config: next })
+        } catch (error) {
+          updateError = messageOf(error)
+        }
+        // 等一拍让 fiber 重建，再回报现场（同 entryId 是否还在 standing 树里、
+        // 是否仍在运行、配置是否已变）—— 这就是"能否热改配置"的判据。
+        await new Promise((resolve) => setTimeout(resolve, 1200))
+        return { updateError, before: maskDescribed(before), after: maskDescribed(await describeRow(ctx, server)) }
+      },
+    },
+  ], true)
+}
+
 /* ── 路由 ──────────────────────────────────────────────────────────────── */
 
 export function makeRoutes(
@@ -915,31 +1101,25 @@ export function makeRoutes(
   const deps: Deps = { ctx, caches, catalogRuntime, controller }
   const { mcpCache, skillsCache, invalidateMcp, invalidateSkills } = caches
 
-  const cachedMcp = (sessionId: string | undefined) => {
-    const key = sessionId ?? '*'
-    pruneExpired(mcpCache, Date.now())
-    const hit = mcpCache.get(key)
-    if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
-    const promise = collectMcp(deps, sessionId).catch((error) => {
-      mcpCache.delete(key)
-      throw error
-    })
-    mcpCache.set(key, { at: Date.now(), promise })
-    return promise
+  /** 分域读缓存的公共模板（同一 key/TTL/失败删键语义）。 */
+  const cachedDomain = <T>(cache: Map<string, { at: number; promise: Promise<T> }>, collect: (sessionId: string | undefined) => Promise<T>) => {
+    return (sessionId: string | undefined): Promise<T> => {
+      const key = sessionId ?? '*'
+      pruneExpired(cache, Date.now())
+      const hit = cache.get(key)
+      if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
+      const promise = collect(sessionId).catch((error) => {
+        cache.delete(key)
+        throw error
+      })
+      cache.set(key, { at: Date.now(), promise })
+      return promise
+    }
   }
 
-  const cachedSkills = (sessionId: string | undefined) => {
-    const key = sessionId ?? '*'
-    pruneExpired(skillsCache, Date.now())
-    const hit = skillsCache.get(key)
-    if (hit && Date.now() - hit.at < DOMAIN_TTL_MS) return hit.promise
-    const promise = collectSkills(deps, sessionId).catch((error) => {
-      skillsCache.delete(key)
-      throw error
-    })
-    skillsCache.set(key, { at: Date.now(), promise })
-    return promise
-  }
+
+  const cachedMcp = cachedDomain(mcpCache, (sessionId) => collectMcp(deps, sessionId))
+  const cachedSkills = cachedDomain(skillsCache, (sessionId) => collectSkills(deps, sessionId))
 
   const routes: Route[] = [
     {
@@ -981,24 +1161,33 @@ export function makeRoutes(
         }
         const toggles = Array.isArray(parsed.toggles) ? parsed.toggles : []
         if (toggles.length === 0) throw new Error('toggles array is required (non-empty)')
+        // B-obs2：先整批校验再执行。旧实现边 toggle 边校验：后项缺 entryId 时前项已提交落盘，
+        // 却抛 400 并跳过 invalidateMcp，面板读缓存 60s 内仍返回旧状态。校验失败不得有任何副作用。
+        const items = toggles.map((item) => {
+          if (!item?.entryId) throw new Error('entryId is required in every toggle item')
+          return { entryId: item.entryId, disabled: Boolean(item.disabled) }
+        })
         const applyMode = stateApplyMode(await readState())
         const results: Array<
           | Awaited<ReturnType<typeof toggleMcp>>
           | { entryId: string; ok: false; error: string }
         > = []
         let failed = 0
-        for (const item of toggles) {
-          if (!item?.entryId) throw new Error('entryId is required in every toggle item')
-          try {
-            results.push(await toggleMcp(deps, item.entryId, Boolean(item.disabled), applyMode))
-          } catch (error) {
-            // 单项失败（如行已失效）不阻断整批：其余项照常应用，失败信息随结果返回
-            failed += 1
-            results.push({ entryId: item.entryId, ok: false, error: messageOf(error) })
+        try {
+          for (const item of items) {
+            try {
+              results.push(await toggleMcp(deps, item.entryId, item.disabled, applyMode))
+            } catch (error) {
+              // 单项失败（如行已失效）不阻断整批：其余项照常应用，失败信息随结果返回
+              failed += 1
+              results.push({ entryId: item.entryId, ok: false, error: messageOf(error) })
+            }
           }
+          return { results, count: results.length, failed }
+        } finally {
+          // 无论整批成功、部分失败还是意外抛错，读缓存都必须失效（finally 覆盖所有出口）。
+          invalidateMcp()
         }
-        invalidateMcp()
-        return { results, count: results.length, failed }
       }, true),
     },
     {
@@ -1086,88 +1275,7 @@ export function makeRoutes(
     {
       kind: 'exact',
       path: `${API_PREFIX}/config`,
-      handler: handleAny([
-        {
-          method: 'GET',
-          run: async () => {
-            const state = await readState()
-            return {
-              autoManage: catalogRuntime.autoManage,
-              // P3b：按模型分流的回显。autoManageMounted = 中间层**已实际挂载**
-              // （总开关关但覆盖表有 true 项时为 true，与 autoManage 不是一回事）。
-              autoManageByRoute: stateAutoManageByRoute(state),
-              autoManageMounted: catalogRuntime.autoManageMounted,
-              middleLayerHides: stateMiddleLayerHides(state),
-              applyMode: stateApplyMode(state),
-              configAutoManage: config.autoManage ?? null,
-              toolBudget: stateToolBudget(state) ?? null,
-            }
-          },
-        },
-        {
-          method: 'POST',
-          run: async (req) => {
-            const parsed = JSON.parse((await readBody(req)) || '{}') as {
-              autoManage?: boolean
-              /** 单条覆盖项：key 为 provider 或 provider/model；value null=删除该项（继承总开关）。 */
-              routeOverride?: { key?: string; value?: boolean | null }
-              applyMode?: ApplyMode
-              middleLayerHides?: 'disabled' | 'all'
-              toolBudget?: number | null
-            }
-            const state = await readState()
-            state.config ??= {}
-            if (typeof parsed.autoManage === 'boolean') {
-              state.config.autoManage = parsed.autoManage
-            }
-            if (parsed.routeOverride && typeof parsed.routeOverride.key === 'string' && parsed.routeOverride.key.length > 0) {
-              const table = (state.config.autoManageByRoute ??= {})
-              const value = parsed.routeOverride.value
-              // null / 非布尔 = 「继承总开关」，即从表里删掉这一项（而不是写 false）
-              if (typeof value === 'boolean') table[parsed.routeOverride.key] = value
-              else delete table[parsed.routeOverride.key]
-              // 空表即删：state.json 里不留空对象（空表 == 旧行为，见 state.ts 注释）
-              if (Object.keys(table).length === 0) delete state.config.autoManageByRoute
-            }
-            if (parsed.middleLayerHides === 'disabled' || parsed.middleLayerHides === 'all') {
-              state.config.middleLayerHides = parsed.middleLayerHides
-            }
-            if (parsed.applyMode === 'immediate' || parsed.applyMode === 'next-session') {
-              state.config.applyMode = parsed.applyMode
-            }
-            // 工具预算：null = 清除（不提示）；只接受 >0 的有限数，其余忽略（保持原值）
-            if (parsed.toolBudget === null) {
-              delete state.config.toolBudget
-            } else if (typeof parsed.toolBudget === 'number' && Number.isFinite(parsed.toolBudget) && parsed.toolBudget > 0) {
-              state.config.toolBudget = Math.round(parsed.toolBudget)
-            }
-            await writeState(state)
-            // 只有中间层相关字段变化才重挂：applyAutoManage 会 dispose/register 控制工具，
-            // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层
-            // 无关，不能顺带让用户付一次 miss。
-            const middlewareTouched =
-              typeof parsed.autoManage === 'boolean' ||
-              parsed.routeOverride !== undefined ||
-              parsed.middleLayerHides !== undefined
-            if (middlewareTouched) {
-              // 总开关与覆盖表任一变化都要重算挂载（覆盖表出现 true 项时即便总开关关也要挂）
-              const master = typeof state.config.autoManage === 'boolean' ? state.config.autoManage : catalogRuntime.autoManage
-              catalogRuntime.applyAutoManage(master, stateAutoManageByRoute(state), stateMiddleLayerHides(state))
-            }
-            // 面板视图是 60s 缓存：不失效的话用户点了「设置」要等一轮轮询才看到变化
-            // （工具预算同理，与中间层无关但同批失效）。
-            invalidateMcp()
-            return {
-              autoManage: catalogRuntime.autoManage,
-              autoManageByRoute: stateAutoManageByRoute(state),
-              autoManageMounted: catalogRuntime.autoManageMounted,
-              middleLayerHides: stateMiddleLayerHides(state),
-              applyMode: stateApplyMode(state),
-              toolBudget: stateToolBudget(state) ?? null,
-            }
-          },
-        },
-      ], true),
+      handler: createConfigRoute(caches, catalogRuntime, config),
     },
     {
       kind: 'exact',
@@ -1191,9 +1299,7 @@ export function makeRoutes(
         const state = await readState()
         return {
           providers: catalog.providers,
-          autoManage: catalogRuntime.autoManage,
-          autoManageByRoute: stateAutoManageByRoute(state),
-          autoManageMounted: catalogRuntime.autoManageMounted,
+          ...autoManageView(catalogRuntime, state),
           // active 走 model-route.ts 的 activeRouteView（与 /state 的 autoManageActive
           // 同一份实现）：面板高亮的「当前路由」必须与生效依据同源。
           active: activeRouteView(catalogRuntime.decisionFor(resolveAgent(ctx, session ?? undefined))),
@@ -1211,206 +1317,17 @@ export function makeRoutes(
     {
       kind: 'exact',
       path: `${API_PREFIX}/debug`,
-      handler: handle('GET', async () => {
-        const catalog: Record<string, { tools: number; fetchedAt: number; source: string }> = {}
-        for (const [server, info] of Object.entries(catalogRuntime.catalog)) {
-          catalog[server] = { tools: info.tools.length, fetchedAt: info.fetchedAt, source: info.source }
-        }
-        // P5（D5）：网关挂载面（无 secrets；lastCheck 仅计数 detail）。
-        let gateway: { mounted: string[]; lastCheck: { at: number; ok: boolean; detail: string } | null } | undefined
-        // 0.5.8：临时启用控制器的 aiOwned 集合（回收器唯一作用域）+ 回收器每轮判定输入。
-        let controller: { aiOwned: Array<{ server: string; refCount: number; lastUsed: number; idleMs: number }> } | undefined
-        // 0.6.3：按需能力表采集的阶段痕迹。
-        let inventory: unknown
-        try {
-          const { gatewayStateForDebug, controllerStatusForDebug, inventoryTraceForDebug } = await import('./index')
-          gateway = gatewayStateForDebug()
-          controller = controllerStatusForDebug()
-          // 0.6.3：能力表采集的逐阶段痕迹（采空时唯一的定位手段）
-          inventory = inventoryTraceForDebug()
-        } catch {
-          gateway = undefined
-          controller = undefined
-        }
-        let reaper: unknown
-        let counters: unknown
-        try {
-          const { reaperDiagnostics, controllerCounters } = await import('./mcpcall')
-          reaper = reaperDiagnostics()
-          counters = controllerCounters()
-        } catch {
-          reaper = undefined
-          counters = undefined
-        }
-        // HTTP 路径 scope 诊断（2026-08-27 filesystem「无工具」取证）：
-        // 复现 collectMcp 的 scope 解析 + schemas 视图，确认 key 是否命中 standing 层链。
-        const scopeDiag: Record<string, unknown> = { error: null }
-        try {
-          const scopeKey = await resolveCollectScopeKey(ctx, undefined)
-          const scoped = scopeKey ? getSchemasView(ctx, caches, scopeKey, DOMAIN_TTL_MS) : []
-          const globalView = getSchemasView(ctx, caches, undefined, DOMAIN_TTL_MS)
-          const merged = scopeKey ? mergeSchemas(scoped, globalView) : scoped
-          const mcpNames = merged
-            .map((s) => String(s?.name ?? ''))
-            .filter((name) => name.startsWith('mcp__'))
-          const scopedMcp = scoped.map((s) => String(s?.name ?? '')).filter((name) => name.startsWith('mcp__'))
-          const globalMcp = globalView.map((s) => String(s?.name ?? '')).filter((name) => name.startsWith('mcp__'))
-          scopeDiag.scopeKeyType = scopeKey ? typeof scopeKey : null
-          scopeDiag.scopeKeySource = scopeKeySource()
-          scopeDiag.scopedTotal = scoped.length
-          scopeDiag.scopedMcpTools = scopedMcp.length
-          scopeDiag.globalTotal = globalView.length
-          scopeDiag.globalMcpTools = globalMcp.length
-          scopeDiag.mergedMcpTools = mcpNames.length
-          scopeDiag.scopedMcpSample = scopedMcp.slice(0, 20)
-          scopeDiag.globalMcpSample = globalMcp.slice(0, 20)
-        } catch (error) {
-          scopeDiag.error = messageOf(error)
-        }
-        return {
-          diag: catalogRuntime.diag,
-          catalog,
-          scopeDiag,
-          // 0.5.7：preset 行句柄来源的自证读数。`mountsSeen: 0` + `apiAvailable: true`
-          // = 宿主 livePresetMounts() 看不到挂载（模块身份错位或宿主未挂 preset）；
-          // `lastRowCount` 应为 preset 里的 MCP 行数（本机 10）。
-          standingDiag: standingDiag(),
-          ...(controller ? { controllerStatus: controller } : {}),
-          ...(inventory !== undefined ? { inventoryTrace: inventory } : {}),
-          ...(reaper !== undefined ? { reaper } : {}),
-          ...(counters !== undefined ? { counters } : {}),
-          ...(gateway ? { gateway } : {}),
-        }
-      }),
+      handler: createDebugRoute(ctx, caches, catalogRuntime),
     },
     {
-      // 0.6.0「更多配置」：读/写某个 MCP 行的**挂载配置**（cwd/command/args/env/url/headers…）。
-      //
-      // 动机：面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
-      // codegraph 这类按 cwd 认项目的 MCP 一旦缺 cwd 就表现为"行在跑却零工具"。
-      //
-      // 三段式（与 toggle 的架构一致，铁律不破）：
-      //   ① 立即生效：热改 live entry 的 config（实测干净：entry.update({config}) 不丢行）；
-      //   ② 意图落盘：写 state.json（运行期唯一安全的写面）；
-      //   ③ 启动物化：syncPresetFiles 在 apply 早期把意图写进预设行。
       kind: 'exact',
       path: `${API_PREFIX}/mcp/rowConfig`,
-      handler: handleAny([
-        {
-          method: 'GET',
-          run: async (req) => {
-            const q = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
-            const server = (q.get('server') ?? '').trim()
-            if (!server) throw new Error('server is required')
-            const described = await describeRow(server)
-            // P1-1：GET 无令牌即回传 → 回传体脱敏（真值只在写侧与服务端内部流转）
-            return { ...maskDescribed(described), editableKeys: EDITABLE_CONFIG_KEYS }
-          },
-        },
-        {
-          method: 'POST',
-          run: async (req) => {
-            const body = JSON.parse((await readBody(req)) || '{}') as {
-              server?: string
-              set?: Record<string, unknown>
-              unset?: string[]
-              apply?: boolean
-            }
-            const server = String(body.server ?? '').trim()
-            if (!server) throw new Error('server is required')
-            const described = await describeRow(server)
-            if (described.entryFound !== true) throw new Error(`standing 行未找到：${server}`)
-            const badKeys = [...Object.keys(body.set ?? {}), ...(body.unset ?? [])].filter(
-              (k) => !(EDITABLE_CONFIG_KEYS as readonly string[]).includes(k),
-            )
-            if (badKeys.length > 0) throw new Error(`不允许的配置键：${badKeys.join(', ')}`)
-
-            // 合并成新的完整配置：live 现值 → 应用 set/unset
-            // （described 在此必须是**未脱敏的真值**，否则一次只改 cwd 的保存会把
-            //   env/headers 整体写成占位符 → 真 secrets 被抹掉）
-            const live = (described.config ?? {}) as Record<string, unknown>
-            let nextConfig: Record<string, unknown> = { ...live }
-            for (const key of body.unset ?? []) delete nextConfig[key]
-            for (const [key, value] of Object.entries(body.set ?? {})) nextConfig[key] = value
-            // F3b：回显里的占位符 = 「保留原值」（面板整表单回写时不许抹掉真 secrets）
-            nextConfig = unmaskEcho(nextConfig, live)
-            validateRowConfig(nextConfig)
-
-            // ② 意图落盘（运行期唯一安全的写面）
-            await writeRowConfigIntent(server, described, nextConfig)
-
-            // ① 立即生效（apply:false 可跳过，用于"只记意图、下次重启生效"）
-            const applied =
-              body.apply === false
-                ? { ok: false, error: 'skipped (apply:false)' }
-                : await applyRowConfigToLive(server, nextConfig)
-            invalidateMcp()
-            // P1-1：after 回显同样脱敏（能证明「写入生效」而不把 secrets 回吐给调用方）
-            return { ok: true, server, applied, after: maskDescribed(await describeRow(server)) }
-          },
-        },
-      ], true),
+      handler: createRowConfigRoute(ctx, caches),
     },
     {
-      // 0.6.0 取证用（只读）：读某 server 行的**全量挂载配置**（含 cwd/command/args/env）。
-      //
-      // 面板卡片只显示 serverName/transport/disabled，看不到 cwd 一类字段；而
-      // codegraph 这类按 cwd 认项目的 MCP，配置错在哪正是靠这个端点定位的
-      // （症状：行"在跑"却零工具，因为没有 cwd → 子进程在会话工作区找不到索引）。
-      // 同时附带模块身份读数（模块私有 WeakMap 若错位会静默失联）。
       kind: 'exact',
       path: `${API_PREFIX}/debug/rowConfig`,
-      handler: handleAny([
-        {
-          method: 'GET',
-          run: async (req) => {
-            const q = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
-            const server = (q.get('server') ?? '').trim()
-            if (!server) throw new Error('server is required')
-            return maskDescribed(await describeRow(server))
-          },
-        },
-        {
-          // 写入（取证用）：把 config 增删改到 standing 行上，观察是否干净重启。
-          // body: { server: string, set?: Record<string,unknown>, unset?: string[], update?: boolean }
-          // `update:false` 只回报将要写入的内容（dry-run），不碰运行时。
-          method: 'POST',
-          run: async (req) => {
-            const body = JSON.parse((await readBody(req)) || '{}') as {
-              server?: string
-              set?: Record<string, unknown>
-              unset?: string[]
-              update?: boolean
-            }
-            const server = String(body.server ?? '').trim()
-            if (!server) throw new Error('server is required')
-            const entry = findStandingEntryByServer(server)
-            if (!entry) throw new Error(`standing 行未找到：${server}`)
-            const before = await describeRow(server)
-            const live = (entry.options.config ?? {}) as Record<string, unknown>
-            let next: Record<string, unknown> = { ...live }
-            for (const key of body.unset ?? []) delete next[key]
-            for (const [key, value] of Object.entries(body.set ?? {})) next[key] = value
-            // F3b：同 /mcp/rowConfig —— 基底是 live 真值，占位符即「保留原值」
-            // （dry-run 的 willWrite 仍走 maskSecrets，不回吐真值：F3 已定边界不动）
-            next = unmaskEcho(next, live)
-            const allowed = ['serverName', 'transport', 'command', 'args', 'env', 'cwd', 'url', 'headers', 'toolCallTimeoutMs', 'failOnStartupError']
-            const rejected = Object.keys(next).filter((k) => !allowed.includes(k))
-            if (rejected.length > 0) throw new Error(`不允许的配置键：${rejected.join(', ')}`)
-            if (body.update === false) return { dryRun: true, before: maskDescribed(before), willWrite: maskSecrets(next) }
-            let updateError: string | null = null
-            try {
-              await entry.update({ config: next })
-            } catch (error) {
-              updateError = messageOf(error)
-            }
-            // 等一拍让 fiber 重建，再回报现场（同 entryId 是否还在 standing 树里、
-            // 是否仍在运行、配置是否已变）—— 这就是"能否热改配置"的判据。
-            await new Promise((resolve) => setTimeout(resolve, 1200))
-            return { updateError, before: maskDescribed(before), after: maskDescribed(await describeRow(server)) }
-          },
-        },
-      ], true),
+      handler: createDebugRowConfigRoute(ctx),
     },
     {
       kind: 'exact',
@@ -1517,37 +1434,9 @@ export function makeRoutes(
     {
       kind: 'exact',
       path: `${API_PREFIX}/mcp/add`,
-      handler: handle('POST', async (req) => {
-        // 快速迁移添加：粘贴 JSON → target=global（profile patch）| project（.dsh/mcps/mcp.json）
-        const parsed = JSON.parse((await readBody(req)) || '{}') as {
-          json?: string
-          target?: string
-          workspace?: string
-        }
-        if (typeof parsed.json !== 'string' || parsed.json.trim().length === 0) throw new Error('json is required')
-        const target = parsed.target === 'project' ? 'project' : 'global'
-        const { servers, errors, warnings } = parseMcpServersJson(parsed.json)
-        if (errors.length > 0) throw new Error(`转换失败：${errors.join('；')}`)
-        if (Object.keys(servers).length === 0) throw new Error('没有可添加的 MCP server')
-        if (target === 'global') {
-          const result = await addGlobalMcp(ctx, servers)
-          if (result.added === 0) {
-            throw new Error(`全部跳过（已存在或挂载失败）：${result.skipped.join('、') || '未知原因'}`)
-          }
-          invalidateMcp()
-          return { target, ...result, warnings }
-        }
-        // project：写入 <workspace>/.dsh/mcps/mcp.json 并重扫挂载（立即生效）
-        // 目标工作区：显式传参 > 最近进入会话的工作区（随切换更新）> resolveAgent 兜底
-        let workspace = typeof parsed.workspace === 'string' && parsed.workspace.length > 0 ? parsed.workspace : undefined
-        if (!workspace) workspace = getActiveWorkspace() ?? resolveAgent(ctx, undefined)?.session?.header?.cwd
-        if (typeof workspace !== 'string' || workspace.length === 0) {
-          throw new Error('project 目标需要 workspace（当前会话工作空间）')
-        }
-        const written = await writeProjectMcp(workspace, servers)
-        await remountWorkspace(ctx, workspace)
-        invalidateMcp()
-        return { target: 'project', ...written, workspace, added: Object.keys(servers).length, warnings }
+      handler: handle('POST', async () => {
+        // 0.8.2：MCP 添加统一收口到 DSH 官方连接器；旧面板入口（含全局/项目）只返回明确迁移提示，不再写 patch 或 .dsh/mcps。
+        throw new Error('面板不再提供添加 MCP；请通过 DSH 官方 MCP 连接器添加。')
       }, true),
     },
   ]

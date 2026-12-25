@@ -21,7 +21,6 @@
  *   消除「下次会话进入前按全局展示/工具禁用作用域错判」的泄漏窗口。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { watch, type FSWatcher } from 'node:fs'
 import { access, readFile, readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -30,12 +29,18 @@ import { parseMcpServersJson, resolveServersEnv, serversToRows } from './mcp-con
 import { serverOfMcp } from './catalog'
 import { isMcpEntry, serverNameOf } from './mcp-entry'
 import { readState } from './state'
-import { messageOf } from './util'
+import { installAssembleFilter, messageOf, rootContext } from './util'
 
 /** 工作空间根下项目 MCP 的固定目录。 */
 const MCPS_DIR = '.dsh/mcps'
 /** watcher 去抖窗口（合并文件批量写）。 */
 const RESCAN_DEBOUNCE_MS = 200
+/**
+ * 项目 MCP 运行时生命周期代号（审查 BLOCK-2）：installProjectMcp 每次安装 +1、释放时再 +1。
+ * 异步流程（ensureWorkspace / refresh / syncRows）在**每个 await 之后**核对代号 —— 旧代在飞
+ * 的扫描/挂载一旦发现换代（或新安装后旧释放器）就立即放弃，不得再建行、挂 watcher 或写追踪。
+ */
+let projectLifecycleEpoch = 0
 
 /** serverName → 所属工作空间根（仅本项目 MCP 行；全局行不在表内）。 */
 const projectOwners = new Map<string, string>()
@@ -67,6 +72,10 @@ interface WorkspaceState {
   refreshTimer: NodeJS.Timeout | undefined
   /** 重扫进行中标志（防止并发 refresh 对同一 state 竞态）。 */
   refreshing: boolean
+  /** 已释放（D-obs1）：释放后到达的 watcher/refresh 不得再创建行或写追踪。 */
+  disposed: boolean
+  /** 所属安装代（projectLifecycleEpoch）；0 = HMR 重建的占位，等对应代 ensureWorkspace 认领。 */
+  epoch: number
 }
 
 const workspaces = new Map<string, WorkspaceState>()
@@ -133,11 +142,16 @@ export async function scanWorkspaceMcp(root: string, warn?: (message: string) =>
 
 /* ── 挂载 / 卸载 ──────────────────────────────────────────────────────── */
 
-/** 工作空间根的稳定 id 前缀（djb2 hash，避免跨工作空间 entry id 冲突）。 */
-function projectIdPrefix(root: string): string {
+/** djb2 工作空间根哈希（8 位 hex）。 */
+function pathHash(root: string): string {
   let hash = 5381
   for (let i = 0; i < root.length; i += 1) hash = ((hash << 5) + hash + root.charCodeAt(i)) >>> 0
-  return `projmcp-${hash.toString(16).padStart(8, '0')}`
+  return hash.toString(16).padStart(8, '0')
+}
+
+/** 工作空间根的稳定 id 前缀（djb2 hash，避免跨工作空间 entry id 冲突）。 */
+function projectIdPrefix(root: string): string {
+  return `projmcp-${pathHash(root)}`
 }
 
 /**
@@ -153,10 +167,7 @@ function projectIdPrefix(root: string): string {
  * 原名超过 23 字符时截断尾部（保留头部可读性），总长收敛到 ≤32。
  */
 export function projectServerName(root: string, name: string): string {
-  let hash = 5381
-  for (let i = 0; i < root.length; i += 1) hash = ((hash << 5) + hash + root.charCodeAt(i)) >>> 0
-  const suffix = `${hash.toString(16).padStart(8, '0')}`
-  return `${name.slice(0, 23)}-${suffix}`
+  return `${name.slice(0, 23)}-${pathHash(root)}`
 }
 
 /** 对比配置变化（loader.update 的 diff 需要；JSON 序列化足够判等）。 */
@@ -181,6 +192,7 @@ function buildRows(root: string, servers: McpServers): McpRowConfig[] {
 /** 按行集合同步该工作空间已挂载的条目：删多出的、更新变化的、新建缺的。
  * 应用 state.json 的 projectMcp 禁用意图（面板开关 → 重启/热更新后保持）。 */
 async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[]): Promise<void> {
+  if (state.disposed || state.epoch !== projectLifecycleEpoch) return
   const wanted = new Map(rows.map((row) => [String(row.config.serverName), row]))
   // state 内存缓存：每次 sync 读一次，成本可忽略（面板 toggle 也走同一缓存）
   const stateFile = await readState().catch(() => undefined)
@@ -191,7 +203,13 @@ async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[
     try {
       await ctx.loader.remove(entryId)
     } catch (error) {
-      ctx.logger.warn?.(`mcp-skill-panel: 卸载项目 MCP "${serverName}" 失败: ${messageOf(error)}`)
+      const msg = messageOf(error)
+      // D-obs3：只有「行已不存在」才丢追踪。瞬态/未知失败必须保留 entries+owners ——
+      // 否则残留的 projmcp-* 行不再被认作项目 MCP（按全局行放行可见性）且再也不会被重试移除。
+      if (!/not found|cannot resolve|no such|不存在|已失效|already removed/i.test(msg)) {
+        ctx.logger.warn?.(`mcp-skill-panel: 卸载项目 MCP "${serverName}" 失败（保留追踪，下轮重试）: ${msg}`)
+        continue
+      }
     }
     state.entries.delete(serverName)
     projectOwners.delete(serverName)
@@ -199,22 +217,49 @@ async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[
   for (const [serverName, row] of wanted) {
     const existingId = state.entries.get(serverName)
     if (existingId) {
+      let entry: ReturnType<Context['loader']['resolve']> | undefined
       try {
-        const entry = ctx.loader.resolve(existingId)
-        const wantDisabled = intentOf(serverName)
-        if (entry && (configChanged(entry.options.config, row.config) || Boolean(entry.disabled) !== wantDisabled)) {
-          await ctx.loader.update(existingId, { ...row, disabled: wantDisabled })
-        }
+        entry = ctx.loader.resolve(existingId)
       } catch (error) {
-        ctx.logger.warn?.(`mcp-skill-panel: 更新项目 MCP "${serverName}" 失败: ${messageOf(error)}`)
+        const msg = messageOf(error)
+        if (!/not found|cannot resolve|no such|不存在|已失效|already removed/i.test(msg)) {
+          ctx.logger.warn?.(`mcp-skill-panel: 更新项目 MCP "${serverName}" 失败: ${msg}`)
+          continue
+        }
+        // D-obs5：追踪的行已不在 loader（上一代卸载/外部清理）——清掉陈旧追踪并落到下方重建，
+        // 否则这一代会永远卡在 resolve 失败，既不能 update 也看不到旧行。
+        state.entries.delete(serverName)
+        projectOwners.delete(serverName)
+        entry = undefined
       }
-      continue
+      if (entry) {
+        try {
+          const wantDisabled = intentOf(serverName)
+          if (configChanged(entry.options.config, row.config) || Boolean(entry.disabled) !== wantDisabled) {
+            await ctx.loader.update(existingId, { ...row, disabled: wantDisabled })
+          }
+        } catch (error) {
+          ctx.logger.warn?.(`mcp-skill-panel: 更新项目 MCP "${serverName}" 失败: ${messageOf(error)}`)
+        }
+        continue
+      }
     }
+    if (state.disposed || state.epoch !== projectLifecycleEpoch) return
     // serverName 已带路径哈希后缀（projectServerName）：不同工作空间同名 server
     // 天然拆成不同 serverName，无需再手动查重；loader 全局唯一冲突（哈希碰撞等
     // 极端情况）由下方 loader.create 抛错 → catch 记录告警兜底。
     try {
       await ctx.loader.create({ ...row, disabled: intentOf(serverName) })
+      // 审查 BLOCK-3：create 在飞期间运行时可能已释放（disposeWorkspace 的快照没遍历到这条新行）——
+      // 立即移除并放弃追踪，否则留下永久孤儿行（旧 ctx 已释放，后续再无人 remove 它）。
+      if (state.disposed || state.epoch !== projectLifecycleEpoch) {
+        try {
+          await ctx.loader.remove(row.id)
+        } catch {
+          /* 行已失效：忽略 */
+        }
+        return
+      }
       state.entries.set(serverName, row.id)
       projectOwners.set(serverName, state.root)
     } catch (error) {
@@ -227,9 +272,11 @@ async function syncRows(ctx: Context, state: WorkspaceState, rows: McpRowConfig[
 async function disposeWorkspace(ctx: Context, root: string): Promise<void> {
   const state = workspaces.get(root)
   if (!state) return
+  state.disposed = true
   workspaces.delete(root)
   if (state.refreshTimer) clearTimeout(state.refreshTimer)
   state.watcher?.close()
+  if (activeWorkspace === root) activeWorkspace = null
   for (const [serverName, entryId] of [...state.entries]) {
     try {
       await ctx.loader.remove(entryId)
@@ -243,21 +290,31 @@ async function disposeWorkspace(ctx: Context, root: string): Promise<void> {
 
 /** 会话进入工作空间时：无 .dsh/mcps → 卸载；有 → 扫描并按需挂载。
  * 记录「最近进入的工作空间」（活动工作区，随会话切换更新）。 */
-async function ensureWorkspace(ctx: Context, root: string): Promise<void> {
+async function ensureWorkspace(ctx: Context, root: string, epoch: number): Promise<void> {
+  if (epoch !== projectLifecycleEpoch) return
   // 会话切换即刷新活动工作区（即使该目录没有项目 MCP，也是当前所处工作区）
   activeWorkspace = root
   if (!(await isDirectory(join(root, MCPS_DIR)))) {
-    await disposeWorkspace(ctx, root)
+    if (epoch === projectLifecycleEpoch) await disposeWorkspace(ctx, root)
     return
   }
+  if (epoch !== projectLifecycleEpoch) return
   const servers = await scanWorkspaceMcp(root, (msg) => ctx.logger.warn?.(`mcp-skill-panel: ${msg}`))
+  // 审查 BLOCK-2：扫描 await 期间运行时可能已释放/换代 —— 不得再登记 state、挂行或建 watcher。
+  if (epoch !== projectLifecycleEpoch) return
   const rows = buildRows(root, servers)
   let state = workspaces.get(root)
   if (!state) {
-    state = { root, entries: new Map(), watcher: undefined, refreshTimer: undefined, refreshing: false }
+    state = { root, entries: new Map(), watcher: undefined, refreshTimer: undefined, refreshing: false, disposed: false, epoch }
     workspaces.set(root, state)
+  } else if (state.epoch === 0) {
+    // HMR 重建的占位（rebuildOwnersFromState）：由当前代认领后才能继续同步。
+    state.epoch = epoch
+  } else if (state.epoch !== epoch) {
+    return
   }
   await syncRows(ctx, state, rows)
+  if (state.disposed || state.epoch !== epoch || epoch !== projectLifecycleEpoch) return
   if (!state.watcher) {
     try {
       // 去抖合并连续 change（编辑器保存一个文件常触发 2-3 次事件），
@@ -279,14 +336,17 @@ async function ensureWorkspace(ctx: Context, root: string): Promise<void> {
 
 /** watcher 触发的重扫：配置/目录变化后按新集合同步（热更新）。 */
 async function refresh(ctx: Context, root: string, state: WorkspaceState): Promise<void> {
-  if (state.refreshing) return
+  if (state.refreshing || state.disposed || state.epoch !== projectLifecycleEpoch) return
   state.refreshing = true
   try {
     if (!(await isDirectory(join(root, MCPS_DIR)))) {
-      await disposeWorkspace(ctx, root)
+      if (!state.disposed && state.epoch === projectLifecycleEpoch) await disposeWorkspace(ctx, root)
       return
     }
     const servers = await scanWorkspaceMcp(root, (msg) => ctx.logger.warn?.(`mcp-skill-panel: ${msg}`))
+    // 扫描是异步的：期间插件可能已卸载/换代（disposeWorkspace 置 disposed 或 epoch 变更）→
+    // 不得再同步/建行。
+    if (state.disposed || state.epoch !== projectLifecycleEpoch) return
     await syncRows(ctx, state, buildRows(root, servers))
   } finally {
     state.refreshing = false
@@ -300,49 +360,35 @@ async function refresh(ctx: Context, root: string, state: WorkspaceState): Promi
  * 非项目 MCP 工具不在此处理（交给 autoManage 的过滤器）。
  */
 function installProjectMcpVisibility(ctx: Context): () => void {
-  return ctx.effect(() => {
-    const off = ctx.root.on(
-      'system-prompt/assemble',
-      (
-        assembly: PromptAssembly,
-        context: unknown,
-        next: () => Promise<PromptAssembly>,
-      ): Promise<PromptAssembly> => {
-        if (assembly && Array.isArray(assembly.tools)) {
-          // 快速通道：无任何项目 MCP 行时零开销放行（默认场景）
-          if (projectOwners.size === 0) return next()
-          const cwd = (context as { agent?: { session?: { header?: { cwd?: unknown } } } } | undefined)?.agent?.session?.header?.cwd
-          const workspace = typeof cwd === 'string' ? cwd : null
-          assembly.tools = assembly.tools.filter((tool) => {
-            const name = String(tool?.name ?? '')
-            if (!name.startsWith('mcp__')) return true
-            const server = serverOfMcp(name)
-            // 畸形工具名保守保留，不误伤
-            if (server === null) return true
-            const owner = projectOwners.get(server)
-            // 非项目 MCP：交给 autoManage 过滤器
-            if (owner === undefined) return true
-            // 项目 MCP：仅本项目（活动工作空间）会话可见；无会话上下文时隐藏
-            // Windows 路径大小写不敏感（c:\ 与 C:\ 视为同一工作区）
-            return workspace !== null && strEquals(workspace, owner, 'ignorecase')
-          })
-        }
-        return next()
-      },
-    )
-    return off
-  }, 'mcp-skill-panel: project mcp visibility')
+  return installAssembleFilter(ctx, 'mcp-skill-panel: project mcp visibility', (assembly, workspace) => {
+    // 快速通道：无任何项目 MCP 行时零开销放行（默认场景）
+    if (projectOwners.size === 0) return
+    assembly.tools = assembly.tools.filter((tool) => {
+      const name = String(tool?.name ?? '')
+      if (!name.startsWith('mcp__')) return true
+      const server = serverOfMcp(name)
+      // 畸形工具名保守保留，不误伤
+      if (server === null) return true
+      const owner = projectOwners.get(server)
+      // 非项目 MCP：交给 autoManage 过滤器
+      if (owner === undefined) return true
+      // 项目 MCP：仅本项目（活动工作空间）会话可见；无会话上下文时隐藏
+      // Windows 路径大小写不敏感（c:\ 与 C:\ 视为同一工作区）
+      return workspace !== undefined && strEquals(workspace, owner, 'ignorecase')
+    })
+  })
 }
 
 /** 安装项目 MCP 运行时：会话挂载 + 常开过滤。返回整体释放函数。 */
 export function installProjectMcp(ctx: Context): () => void {
+  const epoch = ++projectLifecycleEpoch
   const disposers: Array<() => void> = []
   disposers.push(
     ctx.effect(() => {
-      const off = ctx.root.on('agent/session-start', (payload: { agent?: { session?: { header?: { cwd?: unknown } } } }) => {
+      const off = rootContext(ctx).on('agent/created', (payload: { agent?: { session?: { header?: { cwd?: unknown } } } }): undefined => {
         const cwd = payload?.agent?.session?.header?.cwd
         if (typeof cwd !== 'string' || cwd.length === 0) return
-        void ensureWorkspace(ctx, cwd).catch((error) => {
+        void ensureWorkspace(ctx, cwd, epoch).catch((error) => {
           ctx.logger.warn?.(`mcp-skill-panel: 项目 MCP 挂载失败（${cwd}）: ${messageOf(error)}`)
         })
       })
@@ -352,12 +398,25 @@ export function installProjectMcp(ctx: Context): () => void {
   disposers.push(installProjectMcpVisibility(ctx))
   return () => {
     for (const dispose of disposers) dispose()
+    // 旧代释放器若晚于新安装运行：不碰新一代的工作区/归属表与代号（身份守卫）。
+    if (projectLifecycleEpoch !== epoch) return
+    projectLifecycleEpoch += 1
+    // D-obs1：释放全部工作空间的 watcher / 去抖定时器与追踪表 —— 旧实现只解绑事件与过滤，
+    // 旧 watcher 仍持旧 ctx，文件一改就经旧代 refresh 调已释放的 loader，且工作区表泄漏。
+    for (const root of [...workspaces.keys()]) {
+      void disposeWorkspace(ctx, root).catch((error: unknown) => {
+        ctx.logger.warn?.(`mcp-skill-panel: 释放项目 MCP 工作空间失败（${root}）: ${messageOf(error)}`)
+      })
+    }
+    // 同步清空归属表（loader 行的移除由 disposeWorkspace 逐条异步完成；期间不把残留当全局行）。
+    projectOwners.clear()
+    activeWorkspace = null
   }
 }
 
 /** 面板添加/外部修改项目 MCP 文件后，强制重扫该工作空间并同步挂载（幂等）。 */
 export async function remountWorkspace(ctx: Context, root: string): Promise<void> {
-  await ensureWorkspace(ctx, root)
+  await ensureWorkspace(ctx, root, projectLifecycleEpoch)
 }
 
 /**
@@ -374,14 +433,32 @@ export async function rebuildOwnersFromState(ctx: Context): Promise<void> {
   const stateFile = await readState().catch(() => undefined)
   const map = stateFile?.projectMcp
   if (!map) return
-  const live = new Set<string>()
+  const live = new Map<string, string>()
   for (const entry of ctx.loader.entries()) {
-    if (isMcpEntry(entry)) live.add(serverNameOf(entry))
+    if (isMcpEntry(entry)) live.set(serverNameOf(entry), entry.id)
   }
   for (const [workspace, servers] of Object.entries(map)) {
     if (!servers || typeof servers !== 'object') continue
+    let ws: WorkspaceState | undefined
     for (const serverName of Object.keys(servers)) {
-      if (live.has(serverName)) projectOwners.set(serverName, workspace)
+      const entryId = live.get(serverName)
+      if (entryId === undefined) continue
+      projectOwners.set(serverName, workspace)
+      // D-obs5：同时按存活行重建该工作空间的追踪表 —— 只恢复 projectOwners 会让下次
+      // ensureWorkspace 拿空 entries → 对存活行再次 loader.create（固定 id 冲突 → 永远更新不了）。
+      if (!ws) {
+        ws = workspaces.get(workspace) ?? {
+          root: workspace,
+          entries: new Map(),
+          watcher: undefined,
+          refreshTimer: undefined,
+          refreshing: false,
+          disposed: false,
+          epoch: 0,
+        }
+        workspaces.set(workspace, ws)
+      }
+      ws.entries.set(serverName, entryId)
     }
   }
 }

@@ -5,7 +5,7 @@
  * 分域缓存句柄。依赖方向：本模块只被 routes.ts / index.ts 消费。
  */
 import type { Context } from '@deepseek-ai/cordis';
-import type { McpView, SkillsView } from './shared-types';
+import type { McpView, SkillsView, ToolSchema } from './shared-types';
 import type { McpCallController } from './mcpcall';
 import type { CatalogRuntime } from './index';
 /** 分域缓存 TTL：事件驱动失效为主，TTL 只是兜底（事件丢失场景） */
@@ -21,15 +21,6 @@ export declare const confirmedSkills: Map<string, {
     modelInvocable: boolean;
     at: number;
 }>;
-/** Skill 行视图（host 内部使用；对外形状见 shared-types 的 SkillRow）。 */
-export interface SkillView {
-    name: string;
-    description: string;
-    source: string;
-    modelInvocable: boolean;
-    userInvocable: boolean;
-    path?: string;
-}
 export interface Deps {
     ctx: Context;
     caches: DomainCaches;
@@ -55,11 +46,7 @@ export interface DomainCaches {
     /** schemas 原始缓存（per scope），路径 A/B 共享同一份深克隆结果 */
     schemasCache: Map<object | null, {
         at: number;
-        schemas: Array<{
-            name?: unknown;
-            description?: unknown;
-            parameters?: unknown;
-        }>;
+        schemas: Array<ToolSchema>;
     }>;
     invalidateMcp: () => void;
     invalidateSkills: () => void;
@@ -74,12 +61,10 @@ export declare function pruneExpired<T>(map: Map<T, {
  * 共用同一份深克隆结果，避免 tools.change 风暴期内重复深克隆。
  * key = scopeKey ?? null；TTL 由调用方指定（路径 A 500ms，路径 B 60s）。
  */
-export declare function getSchemasView(ctx: Context, caches: DomainCaches, scopeKey: object | undefined, ttlMs: number): Array<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>;
+export declare function getSchemasView(ctx: Context, caches: DomainCaches, scopeKey: object | undefined, ttlMs: number): Array<ToolSchema>;
 export declare function resolveAgent(ctx: Context, sessionId: string | undefined): import("@deepseek-ai/dsh-agent").Agent;
+/** 归还 standing scope 租约并清缓存（apply 里经 ctx.effect 挂到插件卸载；可重入）。 */
+export declare function disposeCollectScope(): void;
 export declare function resolveCollectScopeKey(ctx: Context, sessionId: string | undefined): Promise<object | undefined>;
 /** scope key 解析来源（/debug scopeDiag 展示用）。 */
 export declare function scopeKeySource(): 'agent' | 'standing' | null;
@@ -104,19 +89,7 @@ export interface McpAggregate {
  * 修复），与全局视图无关——维护时勿按旧注释误判为「全局 realm 有工具」。
  * 同名条目 scoped 优先（占位条目会压过全局完整 schema，当前两视图同源不触发）。
  */
-export declare function mergeSchemas(scoped: Array<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>, global: Array<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>): Array<{
-    name?: unknown;
-    description?: unknown;
-    parameters?: unknown;
-}>;
+export declare function mergeSchemas(scoped: Array<ToolSchema>, global: Array<ToolSchema>): Array<ToolSchema>;
 declare function collectMcp(deps: Deps, sessionId: string | undefined): Promise<McpView>;
 declare function collectSkills(deps: Deps, sessionId: string | undefined): Promise<SkillsView>;
 export { collectMcp, collectSkills };

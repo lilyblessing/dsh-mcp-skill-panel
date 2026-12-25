@@ -6,14 +6,29 @@
  * （v0.4.2 加 modelVisible/autoManage 时曾需要两边同步改）。
  * 纯类型文件：type-only import 不产生任何打包产物。
  */
+import type { ActiveRouteView } from './model-route';
 export type McpStatus = 'active' | 'disabled' | 'idle' | 'failed';
+/** 工具 schema 的最小通用形状（tools.getAll / catalog 兜底 / collect 缓存共用）。 */
+export interface ToolSchema {
+    name?: unknown;
+    description?: unknown;
+    parameters?: unknown;
+}
 export interface McpRow {
     entryId: string;
     rowId: string;
     serverName: string;
     transport: string | null;
+    /** 旧 loader 行口径（配置载体是否 disabled）；语义甲 UI 请优先用 runtimeState 等运行时字段。 */
     disabled: boolean;
+    /** 旧 loader fiber 口径；真实 mcpManager 状态见 runtimeState。 */
     running: boolean;
+    /** 0.3.0 语义甲运行时实况：来自官方 mcpManager.list()（或原生行实际工具注册）。 */
+    runtimeState?: string;
+    /** connected 时官方报告的已注册工具数（其余状态可能缺省）。 */
+    runtimeToolCount?: number;
+    /** mcpManager 报告的错误摘要（无则缺省；不含凭据）。 */
+    runtimeError?: string;
     tools: number;
     tokens: number;
     /**
@@ -86,7 +101,8 @@ export interface McpRow {
      * - 'gateway' = P5 网关自托管 gw- 行（loader 常驻，entryId=gw-mcp-<server>；
      *   toggle 走 preset 意图分支，见 routes.ts toggleMcp 网关分支）
      */
-    source?: 'live' | 'preset' | 'gateway';
+    source?: 'live' | 'preset' | 'gateway' | 'manager' | 'manager-row';
+    /** 0.3.0 官方来源：'manager' = 仅 mcpManager.config.servers/register 中列出、非 loader 行（不可用旧 rowConfig 编辑）；'manager-row' = 官方 mcp-manager/server 行。 */
     /** 该 server 的工具列表（面板工具级禁用用；null = 该 server 暂无工具目录）。 */
     toolList?: Array<{
         name: string;
@@ -145,6 +161,10 @@ export interface McpView {
      * 与 {@link autoManageByRoute} 合看：任一模型判定 on ⇒ 本字段为 true（G2 不变量）。
      */
     autoManageMounted: boolean;
+    /** 语义甲 Phase2：闲置卸载开关当前是否开启（面板高级设置的开关）。 */
+    idleUnload: boolean;
+    /** 闲置卸载阈值（ms）；默认 30000。 */
+    keepAliveMs: number;
     /** 中间层生效时隐藏哪些 server：'disabled'=仅手动停用的；'all'=全部 MCP。 */
     middleLayerHides: 'disabled' | 'all';
     /**
@@ -160,12 +180,7 @@ export interface McpView {
      * 卡片同时显示 `sessionId`，便于人工交叉核对归属。
      * source='no-route' = 本次解析不出模型（诊断装配/服务缺失），已保守回退总开关。
      */
-    autoManageActive: {
-        on: boolean;
-        source: 'model' | 'provider' | 'master' | 'no-route';
-        provider: string | null;
-        model: string | null;
-    };
+    autoManageActive: ActiveRouteView;
     errors: string[];
 }
 export interface SkillRow {

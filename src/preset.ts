@@ -1,13 +1,17 @@
 /**
- * 预设组合文件的文本操作与启停意图物化。
+ * 预设组合的文本操作与启停意图物化。
  *
- * 运行期禁止写 agent.cordis.yml（dsh-agent-presets 的 {mtimeMs,size} stamp 检测会
- * 触发 standing 重挂事故），因此 toggle 只写 state.json，由 syncPresetFiles 在
- * 插件 apply（启动早期、standing 未挂载）时物化到预设文件 —— 此时写文件安全。
- * 本模块为纯文本操作，可被 selftest 覆盖。
+ * 0.1.7（2026-09-24）：预设改为**声明式**（一条 preset = 一条 declaration 行），
+ * 没有独立的 agent.cordis.yml 可写 —— 因此物化目标从「预设组合文件」改为
+ * **profile patch 的声明行 config**，且一律走官方写入面 `ctx.configEditor.edit`
+ *（自带文件锁 + 原子写 + reconcileProfilePatches 热重载，官方 settings 即此法）。
+ * 历史理由（已失效）：旧包用 `{mtimeMs,size}` stamp 检测预设文件变化，运行期写该
+ * 文件会触发 standing 重挂而旧实例不清理 → 当时的对策是「只在启动早期、无会话时写文件」。
+ * 现对策：**不直接写盘**，交给 configEditor（写盘 + 重挂由它按代际语义处理）。
+ * 本模块的其余部分仍是纯文本操作，可被 selftest 覆盖（setRowFlag / setRowConfigKeys /
+ * rowDisabledState 保留为纯函数与自测目标，0.1.7 起不再被 syncPresetFiles 调用）。
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { readFile, writeFile, rename } from 'node:fs/promises'
 import { readState, writeState, type McpRowState } from './state'
 
 const DISABLE_KEY = 'disable-model-invocation'
@@ -19,6 +23,46 @@ function escapeRegExp(value: string): string {
 /** 新行分隔符：跟随原文件。 */
 function lineSep(text: string): string {
   return text.includes('\r\n') ? '\r\n' : '\n'
+}
+
+const ROW_START = /^-\s*id:/
+
+/** 定位 `- id: <rowId>` 行块 [idx, end)；找不到返回 undefined。 */
+function locateRow(lines: string[], rowId: string): { idx: number; end: number } | undefined {
+  // E-obs2：id 后可带行尾注释（`- id: mcp-a # note`）；此前只允许空白导致整行定位失败/抛错。
+  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*(?:#.*)?$`)
+  const idx = lines.findIndex((line) => rowRe.test(line))
+  if (idx < 0) return undefined
+  let end = idx + 1
+  while (end < lines.length && !ROW_START.test(lines[end])) end += 1
+  return { idx, end }
+}
+
+function requireRow(lines: string[], rowId: string): { idx: number; end: number } {
+  const located = locateRow(lines, rowId)
+  if (!located) throw new Error(`row "- id: ${rowId}" not found in composition file`)
+  return located
+}
+
+/** 取行首空白数。 */
+function indentOf(line: string): number {
+  return /^(\s*)/.exec(line)?.[1].length ?? 0
+}
+
+/**
+ * 取某行块的**直接子键缩进**：块内首个非空子行的缩进（大于行本身缩进时）。
+ * 标准预设为 rowIndent+2；也兼容合法的 4 空格子键写法（E-obs1 审查 WARN：固定 +2
+ * 会把 4 空格子键上的 disabled 当不存在，再在 2 空格处插一个 → 混排非法 YAML）。
+ */
+function childIndentOf(lines: readonly string[], idx: number, end: number): number {
+  const rowIndent = indentOf(lines[idx])
+  for (let i = idx + 1; i < end; i += 1) {
+    const line = lines[i]
+    if (line.trim().length === 0) continue
+    const indent = indentOf(line)
+    return indent > rowIndent ? indent : rowIndent + 2
+  }
+  return rowIndent + 2
 }
 
 /**
@@ -33,19 +77,19 @@ function lineSep(text: string): string {
 export function setRowFlag(text: string, rowId: string, key: string, value: boolean): string {
   const nl = lineSep(text)
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) throw new Error(`row "- id: ${rowId}" not found in composition file`)
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
+  const { idx, end } = requireRow(lines, rowId)
   const block = lines.slice(idx, end)
-  const flagRe = new RegExp(`^\\s*${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
+  // E-obs1：只认该行 `- id:` 的直接子键缩进（按块内实际子键缩进推导）。旧实现用 ^\s* 泛匹配，
+  // config: 下嵌套的同名键（如 `    disabled: true`）会被误当行级标记删除/翻转。
+  const childIndent = childIndentOf(lines, idx, end)
+  const pad = ' '.repeat(childIndent)
+  const flagRe = new RegExp(`^\\s{${childIndent}}${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
   const flagAt = block.findIndex((line) => flagRe.test(line))
   if (flagAt >= 0) {
     if (value) {
       // 已有标记但为 false → 替换为 true（反转）；已有 true → 文本不变（幂等）
       if (/:\s*false\s*$/.test(block[flagAt])) {
-        lines.splice(idx + flagAt, 1, `  ${key}: true`)
+        lines.splice(idx + flagAt, 1, `${pad}${key}: true`)
         return lines.join(nl)
       }
       return text
@@ -55,7 +99,7 @@ export function setRowFlag(text: string, rowId: string, key: string, value: bool
     return lines.join(nl)
   }
   if (value) {
-    lines.splice(idx + 1, 0, `  ${key}: true`)
+    lines.splice(idx + 1, 0, `${pad}${key}: true`)
     return lines.join(nl)
   }
   return text
@@ -85,13 +129,11 @@ export function setRowConfigKeys(
 ): string {
   const nl = lineSep(text)
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) throw new Error(`row "- id: ${rowId}" not found in composition file`)
-  const rowIndent = /^(\s*)/.exec(lines[idx])?.[1].length ?? 0
+  const located = requireRow(lines, rowId)
+  const { idx } = located
+  let end = located.end
+  const rowIndent = indentOf(lines[idx])
   const childIndent = rowIndent + 2
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
 
   // 定位 config: 块（行级缩进恰好等于 childIndent 的那个）
   let configAt = -1
@@ -113,7 +155,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       if (min < 0 || indent < min) min = indent
     }
@@ -126,7 +168,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       if (indent === keyIndent && re.test(line)) return i
     }
@@ -153,13 +195,13 @@ export function setRowConfigKeys(
         let j = i
         while (j < limit && lines[j].trim().length === 0) j += 1
         if (j >= limit) break
-        const nextIndent = /^(\s*)/.exec(lines[j])?.[1].length ?? 0
+        const nextIndent = indentOf(lines[j])
         if (nextIndent <= keyIndent) break
         span += j - i
         i = j
         continue
       }
-      const indent = /^(\s*)/.exec(lines[i])?.[1].length ?? 0
+      const indent = indentOf(lines[i])
       if (indent <= keyIndent) break
       span += 1
       i += 1
@@ -173,7 +215,7 @@ export function setRowConfigKeys(
     for (let i = from + 1; i < limit; i += 1) {
       const line = lines[i]
       if (line.trim().length === 0) continue
-      const indent = /^(\s*)/.exec(line)?.[1].length ?? 0
+      const indent = indentOf(line)
       if (indent <= childIndent) break
       last = i + 1
     }
@@ -197,31 +239,49 @@ export function setRowConfigKeys(
   // 写入：先试覆盖，再考虑新增
   // 注意：每写入一个键都要重算块尾 —— 否则同一批里的后续键会重复插入
   // （自测 ②「同键覆盖幂等」抓到的第二个 bug）。
-  for (const [key, value] of Object.entries(set)) {
-    if (configAt >= 0) {
-      const blockEnd = configBlockEnd(configAt, end)
-      const keyIndent = configKeyIndent(configAt, blockEnd)
-      const at = findKey(key, configAt, blockEnd, keyIndent)
-      const line = `${' '.repeat(keyIndent)}${key}: ${value}`
-      if (at >= 0) {
-        // 覆盖：连同旧值区间一起替换，否则块映射/块序列的子行会成为孤儿（见 keyValueSpan）
-        const span = keyValueSpan(at, blockEnd, keyIndent)
-        lines.splice(at, span, line)
-        end += 1 - span
-      } else {
-        lines.splice(blockEnd, 0, line)
-        end += 1
+  const upsertKey = (key: string, value: string, blockEnd: number, keyIndent: number): void => {
+    const at = findKey(key, configAt, blockEnd, keyIndent)
+    const line = `${' '.repeat(keyIndent)}${key}: ${value}`
+    if (at >= 0) {
+      // 覆盖：连同旧值区间一起替换，否则块映射/块序列的子行会成为孤儿（见 keyValueSpan）
+      const span = keyValueSpan(at, blockEnd, keyIndent)
+      lines.splice(at, span, line)
+      end += 1 - span
+      // E-obs2：同键重复出现时旧实现只改首个，残留的同名旧值副本会继续生效/造成重复键；
+      // 逐个清掉后续同缩进同名键（连值区间），只保留刚写入的这一份。
+      let searchFrom = at + 1
+      for (;;) {
+        const endNow = configBlockEnd(configAt, end)
+        const dup = findKey(key, searchFrom - 1, endNow, keyIndent)
+        if (dup < 0) break
+        const dupSpan = keyValueSpan(dup, endNow, keyIndent)
+        lines.splice(dup, dupSpan)
+        end -= dupSpan
+        searchFrom = dup
       }
     } else {
-      // 行内没有 config: → 新建块。插到该行**最后一个非空行之后**（而非 end 之前）：
-      // end 是下一个 `- id:` 的位置，其前常有空行分隔符，插在 end 前会把空行顶到
-      // config 块上面（自测 ⑤ 抓到）。
-      let lastContent = idx
-      for (let i = idx + 1; i < end; i += 1) if (lines[i].trim().length > 0) lastContent = i
-      lines.splice(lastContent + 1, 0, `${' '.repeat(childIndent)}config:`, `${' '.repeat(childIndent + 2)}${key}: ${value}`)
-      end += 2
-      configAt = lastContent + 1
+      lines.splice(blockEnd, 0, line)
+      end += 1
     }
+  }
+  const appendKeyWithNewBlock = (key: string, value: string): void => {
+    // 行内没有 config: → 新建块。插到该行**最后一个非空行之后**（而非 end 之前）：
+    // end 是下一个 `- id:` 的位置，其前常有空行分隔符，插在 end 前会把空行顶到
+    // config 块上面（自测 ⑤ 抓到）。
+    let lastContent = idx
+    for (let i = idx + 1; i < end; i += 1) if (lines[i].trim().length > 0) lastContent = i
+    lines.splice(lastContent + 1, 0, `${' '.repeat(childIndent)}config:`, `${' '.repeat(childIndent + 2)}${key}: ${value}`)
+    end += 2
+    configAt = lastContent + 1
+  }
+  for (const [key, value] of Object.entries(set)) {
+    if (configAt < 0) {
+      appendKeyWithNewBlock(key, value)
+      continue
+    }
+    const blockEnd = configBlockEnd(configAt, end)
+    const keyIndent = configKeyIndent(configAt, blockEnd)
+    upsertKey(key, value, blockEnd, keyIndent)
   }
   return lines.join(nl)
 }
@@ -271,6 +331,14 @@ function isJsExprObject(value: unknown): value is { __jsExpr: string } {
 }
 
 /**
+ * flow 映射的键：仅纯标识符形态裸写；含空格/冒号等需引号的键用单引号（E-obs4：
+ * 旧实现裸写 `{ a b: 1, x:y: 2 }` 产出歧义/非法 YAML）。常见 env 键（MIMO_API_KEY）字节不变。
+ */
+function yamlFlowKey(key: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) ? key : `'${key.replace(/'/g, "''")}'`
+}
+
+/**
  * 0.6.0：把配置值序列化成**单行 YAML**（写入预设文件用）。
  *
  * 保守策略：只在确认安全时才裸写，其余一律单引号包裹（YAML 单引号里 `'` 需写成 `''`）。
@@ -287,19 +355,12 @@ export function configValueToYaml(value: unknown): string {
     return `[${items.join(', ')}]`
   }
   if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).map(([k, v]) => `${k}: ${configValueToYaml(v)}`)
+    const entries = Object.entries(value as Record<string, unknown>).map(([k, v]) => `${yamlFlowKey(k)}: ${configValueToYaml(v)}`)
     return `{ ${entries.join(', ')} }`
   }
   const s = String(value ?? '')
   if (s.length > 0 && PLAIN_SCALAR.test(s) && SAFE_FIRST.test(s) && !NON_STRING_SCALAR.test(s)) return s
   return `'${s.replace(/'/g, "''")}'`
-}
-
-/** 把一组配置键/值转成 setRowConfigKeys 需要的「已序列化标量」形态。 */
-export function configSetToYaml(set: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(set)) out[k] = configValueToYaml(v)
-  return out
 }
 
 /** 把配置对象转成用于"是否已物化"比对的稳定文本（键排序，避免顺序抖动导致重复写）。 */
@@ -310,7 +371,6 @@ export function configKeysToYamlText(config: Record<string, unknown>): string {
 
 /** SKILL.md frontmatter 的 disable-model-invocation 键注入/移除（kebab-case 是唯一合法形式）。 */
 export function setSkillFlag(text: string, value: boolean): string {
-  const nl = lineSep(text)
   const has = new RegExp(`^${DISABLE_KEY}:\\s*true\\s*$`, 'm').test(text)
   if (value && !has) {
     const m = /^---\s*(\r?\n)/.exec(text)
@@ -346,100 +406,114 @@ export function buildSkillMd(name: string, description: string, body: string): s
 /** 读取某行当前是否带 disabled: true（true/false/null=无标记）。 */
 export function rowDisabledState(text: string, rowId: string): boolean | null {
   const lines = text.split(/\r?\n/)
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
-  const idx = lines.findIndex((line) => rowRe.test(line))
-  if (idx < 0) return null
-  let end = idx + 1
-  while (end < lines.length && !/^-\s*id:/.test(lines[end])) end += 1
-  const block = lines.slice(idx, end)
-  const flagLine = block.find((line) => /^\s*disabled:\s*(true|false)\s*$/.test(line))
+  const located = locateRow(lines, rowId)
+  if (!located) return null
+  const block = lines.slice(located.idx, located.end)
+  // E-obs1：与 setRowFlag 同口径，只认行级直接子键缩进，config 下嵌套的 disabled 不算行级标记。
+  const childIndent = childIndentOf(lines, located.idx, located.end)
+  const flagRe = new RegExp(`^\\s{${childIndent}}disabled:\\s*(true|false)\\s*$`)
+  const flagLine = block.find((line) => flagRe.test(line))
   if (!flagLine) return null
   return /:\s*true\s*$/.test(flagLine)
 }
 
+/** profile patch 行的 config 编辑面（config-editor 服务的本插件所需子集）。 */
+interface ConfigEditorLike {
+  entries(): Array<{ options: { id?: unknown; name?: unknown; config?: unknown } }>
+  edit(entry: unknown, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>): Promise<void>
+}
+
 /**
- * 启动早期物化：把状态文件里的 MCP 启停意图写入预设组合文件。
- * 只在「没有任何 agent 在跑」时执行 —— 有会话时写文件会触发
- * dsh-agent-presets 的 stamp 重挂（旧实例不 dispose → serverName 冲突事故）。
+ * 0.1.7 启动早期物化：把 state.json 的 MCP 启停/配置意图写进 **profile patch 的预设声明行**。
+ *
+ * 走官方写入面 `ctx.configEditor.edit`（config-editor：文件锁 + 原子写 +
+ * reconcileProfilePatches 热重载；官方 settings 即此法）。声明式预设没有独立文件，
+ * 故 state.mcp 的第一级键 = **预设声明行的 Loader 行 id**；找不到该声明行（含 0.1.5
+ * 遗留的「预设文件路径」键）→ 跳过该键（死键不迁移、不猜）。
+ *
+ * 幂等（0.1.7 新增）：目标 `disabled` 与目标 config 键都已一致时**不调用 edit** ——
+ * 每次 edit 都会触发该声明行的 reconcile/重挂，无谓的重挂正是要避免的事故形态
+ *（W0 报告 §5-2 P10 护栏）。非 profile 场合（无 configEditor 服务）不写盘，返回 0。
  */
 export async function syncPresetFiles(ctx: Context): Promise<number> {
-  if (ctx.agents.list().length > 0) return 0
+  const editor = ctx.get('configEditor') as ConfigEditorLike | undefined
+  if (editor === undefined) return 0
   const state = await readState()
   const mcp = state.mcp
   if (!mcp || Object.keys(mcp).length === 0) return 0
   let materialized = 0
-  for (const [file, rows] of Object.entries(mcp)) {
-    let text: string
-    try {
-      text = await readFile(file, 'utf8')
-    } catch {
+  for (const [presetRowId, rows] of Object.entries(mcp)) {
+    const entry = editor.entries().find((row) => String(row.options.id ?? '') === presetRowId)
+    if (entry === undefined) continue
+    const current = (entry.options.config ?? {}) as Record<string, unknown>
+    const plugins = Array.isArray(current.plugins) ? (current.plugins as Array<Record<string, unknown>>) : []
+    const nextPlugins = mergeRowIntents(plugins, rows)
+    if (nextPlugins === undefined) {
+      // 无变化（幂等闸）：只对齐 state 的物化记录，不发起 edit ——
+      // 每次 edit 都会触发该声明行的 reconcile/重挂，无谓重挂正是要避免的事故形态。
+      for (const [rowId, row] of Object.entries(rows)) {
+        if (row.desired === row.lastApplied) continue
+        mcp[presetRowId][rowId] = { ...row, lastApplied: row.desired }
+      }
       continue
     }
-    let changed = false
-    const next: Record<string, McpRowState> = {}
-    for (const [rowId, entry] of Object.entries(rows)) {
-      const cur = rowDisabledState(text, rowId)
-      let lastApplied: boolean | null = entry.lastApplied
-      if (cur !== entry.lastApplied) {
-        // 文件被外部（用户）修改过：**启停意图**上尊重现状，不写 disabled。
-        // 2026-08-27 修复：此前直接跳过（行不进入 next → 条目被永久删除）。
-        // 物化链路 setRowFlag 无法反转 disabled:false 时 lastApplied 与文件脱节，
-        // 会被误判外部修改而把用户设置从 state.json 抹掉（obsidian 事故）。
-        // 改为保留条目：lastApplied 对齐现实（cur），desired 保留（面板仍显示
-        // 意图徽标，可重新 toggle 接管）；desired 与现状一致时自动恢复管理闭环。
-        //
-        // 0.6.0 修复（2026-09-14 实测事故）：**配置意图必须继续物化**。
-        // 原实现在此处 `continue` 把整行跳过 → 「更多配置」改的 cwd 永远进不了
-        // 预设文件且毫无提示。触发场景：codegraph 行无 `disabled` 键 ⇒
-        // rowDisabledState 返回 null，而 state 里记的 lastApplied 来自 live
-        // entry.disabled = false ⇒ null !== false ⇒ 每次启动都判成「外部改动」。
-        // 启停与配置是两个正交字段：对齐 lastApplied 后继续走配置物化是安全的
-        //（本分支不写 `disabled`，用户对启停的改动仍被尊重）。
-        lastApplied = cur
-        ctx.logger.info?.(
-          `mcp-skill-panel: preset row ${rowId} externally modified (disabled ${String(entry.lastApplied)} → ${String(cur)}); keeping desired=${String(entry.desired)}, still materializing config`,
-        )
-      } else {
-        const curBool = cur === true
-        if (curBool !== entry.desired) {
-          try {
-            text = setRowFlag(text, rowId, 'disabled', entry.desired)
-            changed = true
-            materialized += 1
-          } catch {
-            // 行已不存在（用户删除）：放弃管理
-            continue
-          }
-        }
-        lastApplied = entry.desired
+    await editor.edit(entry, (cur) => {
+      const curPlugins = Array.isArray(cur.plugins) ? (cur.plugins as Array<Record<string, unknown>>) : []
+      return { ...cur, plugins: mergeRowIntents(curPlugins, rows) ?? curPlugins }
+    })
+    materialized += 1
+    // 物化记录：lastApplied = 本次写进 profile patch 的启停值；configAppliedYaml = 本次
+    // 写入的配置意图文本（供下次启动判断「是否已物化」）。
+    for (const [rowId, row] of Object.entries(rows)) {
+      mcp[presetRowId][rowId] = {
+        desired: row.desired,
+        lastApplied: row.desired,
+        config: row.config,
+        ...(row.config && Object.keys(row.config).length > 0 ? { configAppliedYaml: configKeysToYamlText(row.config) } : {}),
       }
-      // 0.6.0：配置意图物化（仅当与上次物化结果不同才写，幂等且可自愈）
-      let configAppliedYaml = entry.configAppliedYaml
-      if (entry.config && Object.keys(entry.config).length > 0) {
-        const yamlText = configKeysToYamlText(entry.config)
-        if (yamlText !== entry.configAppliedYaml) {
-          try {
-            text = setRowConfigKeys(text, rowId, configSetToYaml(entry.config))
-            changed = true
-            materialized += 1
-            configAppliedYaml = yamlText
-          } catch {
-            // 行已不存在 / 结构异常：保留意图，下次启动重试
-          }
-        }
-      }
-      // lastApplied 记录物化后的文件状态（= desired），而非物化前 curBool：
-      // 否则下次启动 cur(文件=desired) !== lastApplied(旧值) 被误判为「外部修改」而放弃管理，
-      // 导致 desired 残留 + 面板徽标悬挂（P1 重启链路闭环）。外部改动分支则对齐 cur。
-      next[rowId] = { desired: entry.desired, lastApplied, config: entry.config, configAppliedYaml }
     }
-    if (changed) {
-      const tmp = `${file}.tmp`
-      await writeFile(tmp, text, 'utf8')
-      await rename(tmp, file)
-    }
-    mcp[file] = next
   }
   await writeState(state)
   return materialized
+}
+
+/**
+ * 把 state 里的行意图合并进声明行的 plugins 数组；**无变化返回 undefined**（幂等闸）。
+ *
+ * - `desired === true` → 该行写 `disabled: true`；`desired === false` → 删除 `disabled` 键
+ *   （与旧 setRowFlag 的「value=false 即移除标记」同语义）。
+ * - `config` 键（「更多配置」意图）：先按 state 里的 `configAppliedYaml` 判定是否已物化，
+ *   未物化则整键合并进该行 `config`；0.1.7 不再有文本写入，`!!js` 表达式由 config-editor
+ *   自己的 `__jsExpr` → `!!js` 标签回写处理。
+ */
+function mergeRowIntents(
+  plugins: Array<Record<string, unknown>>,
+  rows: Record<string, McpRowState>,
+): Array<Record<string, unknown>> | undefined {
+  let changed = false
+  const next = plugins.map((plugin) => {
+    const rowId = String(plugin.id ?? '')
+    const want = rows[rowId]
+    if (want === undefined) return plugin
+    let row = plugin
+    if (want.desired === true) {
+      if (plugin.disabled !== true) {
+        row = { ...row, disabled: true }
+        changed = true
+      }
+    } else if ('disabled' in row) {
+      row = { ...row }
+      delete row.disabled
+      changed = true
+    }
+    if (want.config && Object.keys(want.config).length > 0 && configKeysToYamlText(want.config) !== want.configAppliedYaml) {
+      const base = row.config !== null && typeof row.config === 'object' && !Array.isArray(row.config)
+        ? (row.config as Record<string, unknown>)
+        : {}
+      row = { ...row, config: { ...base, ...want.config } }
+      changed = true
+    }
+    return row
+  })
+  return changed ? next : undefined
 }

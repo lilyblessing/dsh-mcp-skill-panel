@@ -4,20 +4,17 @@
  * 覆盖真实的预设行形态（缩进 2/4）、已有 config 块、以及"键不存在需新建 config 块"。
  * 这是「更多配置」写盘路径的核心：写坏预设 = 打崩用户的组合树，所以必须先过这里。
  */
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const outDir = join(root, 'lib', '.selftest')
-mkdirSync(outDir, { recursive: true })
+// G-obs3：本自测是纯内存文本往返，不需要任何写入 —— 旧实现每次 mkdir lib/.selftest 却从不读写。
 
 // 用独立产物 lib/preset-text.js（纯文本函数、零宿主依赖；index.js 会连带加载
 // @deepseek-ai/* 宿主包，仓库里的 devDependencies 不完整会直接 ERR_MODULE_NOT_FOUND）
 const entry = join(root, 'lib', 'preset-text.js')
 const mod = await import(`file://${entry.replace(/\\/g, '/')}`)
-const { setRowConfigKeys, configValueToYaml, configKeysToYamlText } = mod
+const { setRowConfigKeys, configValueToYaml, configKeysToYamlText, setRowFlag, rowDisabledState } = mod
 
 let failed = 0
 const check = (label, actual, expected) => {
@@ -209,11 +206,93 @@ check('⑫e 真数字仍裸写', configValueToYaml(300), '300')
 check('⑫f 路径仍裸写', configValueToYaml('D:\\a\\b'), 'D:\\a\\b')
 check('⑫g 普通字符串仍裸写', configValueToYaml('mimo-v2.5'), 'mimo-v2.5')
 
+// ⑬ E-obs1：行级标记只认 `- id:` 的直接子键缩进，config 下嵌套同名键不得被误读/误删/误翻转
+const nestedOnly = [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '    serverName: a',
+  '',
+].join('\n')
+check('⑬a rowDisabledState 忽略 config 嵌套 disabled（无行级标记 → null）', rowDisabledState(nestedOnly, 'mcp-a'), null)
+check('⑬b setRowFlag(false) 不误删 config 嵌套 disabled 键', setRowFlag(nestedOnly, 'mcp-a', 'disabled', false), nestedOnly)
+const nestedFirst = [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '  disabled: false',
+  '  name: x',
+  '',
+].join('\n')
+check('⑬c rowDisabledState 读到行级 false，不被更靠前的嵌套 true 抢占', rowDisabledState(nestedFirst, 'mcp-a'), false)
+check('⑬d setRowFlag(true) 翻转行级 false 并保留嵌套 disabled 键', setRowFlag(nestedFirst, 'mcp-a', 'disabled', true), [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '  disabled: true',
+  '  name: x',
+  '',
+].join('\n'))
+
+// ⑭ E-obs1 审查 WARN：4 空格子键行按实际缩进识别/翻转/删除，不在 2 空格处再插一个混排
+const fourSpace = [
+  '- id: mcp-b',
+  '    disabled: false',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n')
+check('⑭a rowDisabledState 识别 4 空格行级 false', rowDisabledState(fourSpace, 'mcp-b'), false)
+check('⑭b setRowFlag(true) 翻转 4 空格行级标记且不动 8 空格嵌套键', setRowFlag(fourSpace, 'mcp-b', 'disabled', true), [
+  '- id: mcp-b',
+  '    disabled: true',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n'))
+check('⑭c setRowFlag(false) 删除 4 空格行级标记并保留嵌套键', setRowFlag(fourSpace, 'mcp-b', 'disabled', false), [
+  '- id: mcp-b',
+  '    config:',
+  '        disabled: true',
+  '',
+].join('\n'))
+const fourNoFlag = [
+  '- id: mcp-c',
+  '    config:',
+  '      serverName: c',
+  '',
+].join('\n')
+check('⑭d 4 空格子键且无标记：setRowFlag(true) 插在 4 空格处', setRowFlag(fourNoFlag, 'mcp-c', 'disabled', true), [
+  '- id: mcp-c',
+  '    disabled: true',
+  '    config:',
+  '      serverName: c',
+  '',
+].join('\n'))
+
+// ⑮ E-obs2/E-obs4：重复键清理 / flow 键引号 / 带注释 id 行定位
+const dupCfg = [
+  '- id: mcp-dup',
+  '  config:',
+  '    url: http://old-1',
+  '    serverName: d',
+  '    url: http://old-2',
+  '',
+].join('\n')
+check('⑮a 覆盖重复 url 键只留新值一份', setRowConfigKeys(dupCfg, 'mcp-dup', { url: 'http://new' }), [
+  '- id: mcp-dup',
+  '  config:',
+  '    url: http://new',
+  '    serverName: d',
+  '',
+].join('\n'))
+check('⑮b flow 对象键：含空格/冒号加引号，标识符键裸写', configValueToYaml({ 'a b': 1, 'x:y': 2, MIMO_API_KEY: 'k' }), "{ 'a b': 1, 'x:y': 2, MIMO_API_KEY: k }")
+const noteRow = ['- id: mcp-note # note', '  disabled: false', ''].join('\n')
+check('⑮c id 行尾注释可定位：rowDisabledState 读 false', rowDisabledState(noteRow, 'mcp-note'), false)
+check('⑮d setRowFlag(false) 删除带注释 id 行的行级标记', setRowFlag(noteRow, 'mcp-note', 'disabled', false), '- id: mcp-note # note\n')
+
 if (failed > 0) {
   console.error(`\nrowconfig selftest FAILED: ${failed} check(s)`)
   process.exit(1)
 }
 console.log('\nrowconfig selftest: all checks passed')
-void readFileSync
-void writeFileSync
-void execFileSync

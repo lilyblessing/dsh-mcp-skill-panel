@@ -12,6 +12,8 @@
  *
  * 纯逻辑、零依赖（仅类型），可被 scripts/selftest 用构建产物直接覆盖。
  */
+/** 显式 transport/type 标记归一：stdio/command→stdio；streamable-http/http/sse→streamable-http；未知返回 undefined。 */
+export declare function normalizeTransportToken(token: string): 'stdio' | 'streamable-http' | undefined;
 /** 单个 MCP server 的规范化配置（与 dsh-mcp-client 的 config 形状对齐）。
  *
  * P1 直读（2026-09-09）：新增可选 failOnStartupError（yml 直读透传用；
@@ -38,7 +40,7 @@ export interface McpRowConfig {
     config: Record<string, unknown>;
 }
 /** 解析结果：合法 server + 逐条错误 + 非致命警告（如非字符串值被强制转换）。 */
-export interface ParseResult {
+interface ParseResult {
     servers: McpServers;
     errors: string[];
     warnings: string[];
@@ -62,3 +64,4 @@ export declare function resolveServersEnv(servers: McpServers): McpServers;
 export declare function serversToRows(servers: McpServers, idPrefix?: string): McpRowConfig[];
 /** 生成全局 profile 可追加的 `- insert:` patch 块（dsh-mcp-client 行，!!js 环境插值）。 */
 export declare function serversToPatchYaml(servers: McpServers): string;
+export {};

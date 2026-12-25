@@ -12,7 +12,8 @@
  *
  * 红线：
  * - 绝不手动 dispose standing/own（靠 fiber unwind；#1079 旧代指针教训）；
- * - 绝不在运行时写预设文件（事故 5.1 铁律；意图链 routes/pending/preset 不动）；
+ * - 绝不在运行时直接写 profile patch（0.1.7：预设无独立文件；意图链
+ *   routes/pending/preset 不动，物化一律走 configEditor）；
  * - secrets 不回面板（BLOCK-2；config 只在 host 侧流转）。
  */
 import type { Context } from '@deepseek-ai/cordis';
@@ -77,7 +78,7 @@ export declare function checkChildVisible(visibleNames: readonly string[]): {
 export declare function disposeGatewayState(ctx: Context, state: GatewayState): void;
 /** 同步释放（applyAutoManage 同步体内/卸载兜底共用；remove fire-and-forget）。 */
 export declare function disposeGatewayStateSync(ctx: Context, state: GatewayState): void;
-export interface GatewayDeps {
+interface GatewayDeps {
     ctx: Context;
     /** 预留控制层依赖（当前 ensureOpenMounts 经 listPresetMcpRows 直读，未用；占位见 NIT-2）。 */
     control: McpControlCtx;
@@ -89,7 +90,7 @@ export interface GatewayDeps {
      */
     listRows?: (ctx: Context, presetId: string) => Promise<{
         rows: GatewayPresetRow[];
-        presetPath: string;
+        presetRowId: string;
     }>;
     readIntents?: () => Promise<Record<string, {
         desired?: boolean;
@@ -100,7 +101,8 @@ export interface GatewayDeps {
 export interface GatewayPresetRow {
     serverName: string;
     rowId: string;
-    file: string;
+    /** 0.1.7：所属预设声明行的 Loader 行 id（= state.mcp 第一级键；'' = 反查不到）。 */
+    presetRowId: string;
     disabled: boolean;
     config?: import('./preset-mcp').PresetMcpClientConfig;
 }
@@ -138,3 +140,4 @@ export interface EnsureOpenMountsResult {
  * listPresetMcpRows 按 presetId 全量列出行，挂载逐行决策。
  */
 export declare function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Promise<EnsureOpenMountsResult>;
+export {};

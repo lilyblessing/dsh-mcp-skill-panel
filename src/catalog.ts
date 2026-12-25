@@ -11,6 +11,9 @@
  *   parameters 是 JSON Schema 参数对象。
  */
 
+import type { ToolSchema } from './shared-types'
+import { writeFileAtomic } from './atomic-write'
+
 /** 单个工具的目录条目（完整 id + 描述 + 参数 schema）。 */
 export interface CatalogEntry {
   name: string
@@ -48,7 +51,7 @@ export function serverOfMcp(name: string): string | null {
  * 的全部工具条目。name 是完整工具 id；参数取原样 JSON Schema。
  */
 export function snapshotFromSchemas(
-  schemas: ReadonlyArray<{ name?: unknown; description?: unknown; parameters?: unknown }>,
+  schemas: ReadonlyArray<ToolSchema>,
   serverName: string,
 ): CatalogEntry[] {
   const prefix = `mcp__${serverName}__`
@@ -86,8 +89,17 @@ function paramNamesOf(parameters: unknown): Set<string> {
  * 参数名命中 3 / 公名 haystack（server/bare 拼接）substring 兜底 +1。
  * substring 而非 token 精确命中：中文连写（“读文件”）不切分也能命中。
  * 返回按分数降序（同分按 server、name 字典序稳定）的命中数组。
+ *
+ * @param keep - 可选的工具可见性谓词（C-obs1：工具级禁用等）。在**打分与 top-K 截断之前**
+ *   过滤候选，避免被禁用的高分工具占满 K 个名额、返回少于 K 条仍可用的工具。
  */
-export function searchCatalog(catalog: Catalog, query: string, limit = 8, scopedTo?: string): SearchHit[] {
+export function searchCatalog(
+  catalog: Catalog,
+  query: string,
+  limit = 8,
+  scopedTo?: string,
+  keep?: (toolName: string) => boolean,
+): SearchHit[] {
   const q = String(query).toLowerCase()
   const terms = q.split(/[\s,，。、/\\|]+/).filter(Boolean)
   if (terms.length === 0) return []
@@ -96,7 +108,9 @@ export function searchCatalog(catalog: Catalog, query: string, limit = 8, scoped
   const pool = scopedTo !== undefined ? Object.entries(catalog).filter(([s]) => s === scopedTo) : Object.entries(catalog)
   const scored: Array<{ hit: SearchHit; score: number }> = []
   for (const [server, serverInfo] of pool) {
+    if (!serverInfo || !Array.isArray(serverInfo.tools)) continue
     for (const tool of serverInfo.tools) {
+      if (keep && !keep(tool.name)) continue
       const bare = tool.name.split('__').pop() ?? tool.name
       const nameHay = `${server}/${bare}`.toLowerCase()
       const descHay = String(tool.description ?? '').toLowerCase()
@@ -131,7 +145,7 @@ export function searchCatalog(catalog: Catalog, query: string, limit = 8, scoped
  * 只是能力表还没采过（用户关掉且从未运行过的行）。调用方据此区分三态并给出
  * 不同的 hint，而不是一律回 `found:false`（那正是 P1 实验失败的现场）。
  */
-export interface ServerListing {
+interface ServerListing {
   /** 已安装且有快照 */
   found: boolean
   /** 该 server 有快照（tools 数组可能为空） */
@@ -170,12 +184,42 @@ function catalogFileFor(dir: string): string {
 export async function loadCatalog(dir: string): Promise<Catalog> {
   try {
     const text = await import('node:fs/promises').then((fsp) => fsp.readFile(catalogFileFor(dir), 'utf8'))
-    const parsed = JSON.parse(text) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Catalog
-    return {}
+    return sanitizeCatalog(JSON.parse(text) as unknown)
   } catch {
     return {}
   }
+}
+
+/**
+ * 反序列化形状校验（C-obs3）：合法 JSON 不代表是 Catalog。只保留 server 值为对象、
+ * tools 为数组的条目；工具项须有 string name（description/parameters 缺失时补默认）。
+ * 其余丢弃而不是把坏对象塞进内存让 searchCatalog/listServer 在读取 .tools 时抛 TypeError。
+ */
+function sanitizeCatalog(parsed: unknown): Catalog {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  const out: Catalog = {}
+  for (const [server, raw] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const info = raw as { tools?: unknown; fetchedAt?: unknown; source?: unknown }
+    if (!Array.isArray(info.tools)) continue
+    const tools: CatalogEntry[] = []
+    for (const item of info.tools) {
+      if (!item || typeof item !== 'object') continue
+      const tool = item as { name?: unknown; description?: unknown; parameters?: unknown }
+      if (typeof tool.name !== 'string' || tool.name.length === 0) continue
+      tools.push({
+        name: tool.name,
+        description: typeof tool.description === 'string' ? tool.description : '',
+        parameters: tool.parameters ?? {},
+      })
+    }
+    out[server] = {
+      tools,
+      fetchedAt: typeof info.fetchedAt === 'number' && Number.isFinite(info.fetchedAt) ? info.fetchedAt : 0,
+      source: info.source === 'live' || info.source === 'cached' ? info.source : 'cached',
+    }
+  }
+  return out
 }
 
 /** 原子写回 catalog（tmp + rename，0600）。调用方负责 mkdir。 */
@@ -184,6 +228,5 @@ export async function saveCatalog(dir: string, catalog: Catalog): Promise<void> 
   await fsp.mkdir(dir, { recursive: true })
   const file = catalogFileFor(dir)
   const json = JSON.stringify(catalog, null, 2)
-  await fsp.writeFile(`${file}.tmp`, json, { encoding: 'utf8', mode: 0o600 })
-  await fsp.rename(`${file}.tmp`, file)
+  await writeFileAtomic(file, json, { encoding: 'utf8', mode: 0o600 })
 }

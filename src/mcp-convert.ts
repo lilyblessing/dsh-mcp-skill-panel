@@ -13,6 +13,16 @@
  * 纯逻辑、零依赖（仅类型），可被 scripts/selftest 用构建产物直接覆盖。
  */
 
+import { messageOf } from './util'
+
+/** 显式 transport/type 标记归一：stdio/command→stdio；streamable-http/http/sse→streamable-http；未知返回 undefined。 */
+export function normalizeTransportToken(token: string): 'stdio' | 'streamable-http' | undefined {
+  const t = token.toLowerCase()
+  if (t === 'stdio' || t === 'command') return 'stdio'
+  if (t === 'streamable-http' || t === 'http' || t === 'sse') return 'streamable-http'
+  return undefined
+}
+
 /** 单个 MCP server 的规范化配置（与 dsh-mcp-client 的 config 形状对齐）。
  *
  * P1 直读（2026-09-09）：新增可选 failOnStartupError（yml 直读透传用；
@@ -42,7 +52,7 @@ export interface McpRowConfig {
 }
 
 /** 解析结果：合法 server + 逐条错误 + 非致命警告（如非字符串值被强制转换）。 */
-export interface ParseResult {
+interface ParseResult {
   servers: McpServers
   errors: string[]
   warnings: string[]
@@ -110,14 +120,14 @@ function parseServer(name: string, value: unknown, warnings: string[]): McpServe
     return { error: `server "${name}": 配置需为对象` }
   }
   const cfg = value as Record<string, unknown>
-  const explicit = String(cfg.type ?? cfg.transport ?? '').toLowerCase()
+  const explicit = normalizeTransportToken(String(cfg.type ?? cfg.transport ?? ''))
   const command = str(cfg.command)
   const url = str(cfg.url)
-  let transport: McpServerConfig['transport'] | undefined
-  if (explicit === 'stdio' || explicit === 'command') transport = 'stdio'
-  else if (explicit === 'streamable-http' || explicit === 'http' || explicit === 'sse') transport = 'streamable-http'
-  else if (command !== undefined) transport = 'stdio'
-  else if (url !== undefined) transport = 'streamable-http'
+  let transport: McpServerConfig['transport'] | undefined = explicit
+  if (transport === undefined) {
+    if (command !== undefined) transport = 'stdio'
+    else if (url !== undefined) transport = 'streamable-http'
+  }
 
   if (transport === undefined) {
     return { error: `server "${name}": 无法推断传输方式（需要 command=stdio 或 url=http）` }
@@ -125,12 +135,7 @@ function parseServer(name: string, value: unknown, warnings: string[]): McpServe
   const toolCallTimeoutMs = typeof cfg.toolCallTimeoutMs === 'number' && Number.isFinite(cfg.toolCallTimeoutMs) ? cfg.toolCallTimeoutMs : undefined
   // P1 直读：透传 failOnStartupError（boolean 原样；字符串 "true"/"false" 兼容；
   // 其余形态视为未声明 = undefined，现网行为不变）。
-  const rawFos = cfg.failOnStartupError
-  const failOnStartupError =
-    typeof rawFos === 'boolean' ? rawFos
-    : typeof rawFos === 'string' && rawFos.toLowerCase() === 'true' ? true
-    : typeof rawFos === 'string' && rawFos.toLowerCase() === 'false' ? false
-    : undefined
+  const failOnStartupError = optionalBoolean(cfg.failOnStartupError)
   if (transport === 'stdio') {
     if (command === undefined) return { error: `server "${name}": stdio 需要 command` }
     const label = `server "${name}"`
@@ -165,7 +170,7 @@ export function parseMcpServersJson(text: string): ParseResult {
   try {
     raw = JSON.parse(text)
   } catch (error) {
-    return { servers: {}, errors: [`JSON 解析失败: ${error instanceof Error ? error.message : String(error)}`], warnings: [] }
+    return { servers: {}, errors: [`JSON 解析失败: ${messageOf(error)}`], warnings: [] }
   }
   if (!isPlainObject(raw)) {
     return { servers: {}, errors: ['期望 JSON 对象（mcpServers 映射）'], warnings: [] }
@@ -297,4 +302,14 @@ export function serversToPatchYaml(servers: McpServers): string {
     lines.push(...emitYaml(row.config, '        '))
   }
   return lines.join('\n') + '\n'
+}
+
+/** 可选布尔读取：boolean 原样；字符串仅 true/false（大小写不敏感）；其余 undefined。 */
+function optionalBoolean(raw: unknown): boolean | undefined {
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw !== 'string') return undefined
+  const lowered = raw.toLowerCase()
+  if (lowered === 'true') return true
+  if (lowered === 'false') return false
+  return undefined
 }

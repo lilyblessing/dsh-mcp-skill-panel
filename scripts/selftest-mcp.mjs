@@ -1,62 +1,27 @@
 // 临时 Node 自测：验证 MCP 中间层控制的纯逻辑（构建产物 lib/*.js）。
 // eslint-disable-next-line no-console
 // 用法：node scripts/selftest-mcp.mjs （在包根目录运行）
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
+import { installHostClosure } from './lib/host-closure.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-/* ── 宿主闭包回填（P0-3）─────────────────────────────────────────────────────
- * lib/index.js → @deepseek-ai/dsh-agent-presets 的 **peerDependencies** 里有三个
- * 本仓 devDependencies 未列、npm 安装也不会装的真实包：
- *   @deepseek-ai/dsh-home-paths / @deepseek-ai/cordis-plugin-include / @deepseek-ai/dsh-atomic-write
- * 缺它们时 import lib/index.js 直接 ERR_MODULE_NOT_FOUND → 全部断言零执行（本次修复的故障现场）。
- * 三个里只有 dsh-home-paths 是纯路径解析（可以零依赖等价），另两个是宿主真逻辑包 ——
- * 拿等价实现顶替等于自我欺骗，故改为**回填宿主真闭包**，口径与 scripts/deploy-link.mjs 一致
- * （默认 ~/.dsh/profiles/web/node_modules/@deepseek-ai，可用 DSH_HOST_SCOPE 覆盖）。
- * 只在本地解析失败时回填，故装机/完整安装环境下本段完全不介入。
- */
-const HOST_SCOPE = (process.env.DSH_HOST_SCOPE ?? 'C:/Users/lily/.dsh/profiles/web/node_modules/@deepseek-ai').replace(/\\/g, '/')
-const hostFilled = []
-let hostScopeUsable = false
-if (existsSync(HOST_SCOPE)) {
-  const { createRequire, registerHooks } = await import('node:module')
-  if (typeof registerHooks === 'function') {
-    const hostRequire = createRequire(join(dirname(HOST_SCOPE), '__host_basis__.js'))
-    registerHooks({
-      resolve(specifier, context, nextResolve) {
-        try {
-          return nextResolve(specifier, context)
-        } catch (error) {
-          if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !specifier.startsWith('@deepseek-ai/')) throw error
-          const resolved = hostRequire.resolve(specifier)
-          hostFilled.push(specifier)
-          return { url: pathToFileURL(resolved).href, shortCircuit: true }
-        }
-      },
-    })
-    hostScopeUsable = true
+/** 在独立临时目录中运行断言，正常/异常结束都清理。 */
+async function withTempDir(prefix, run) {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  try {
+    return await run(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
-/** 宿主闭包不完整时硬失败：打印缺什么 + 怎么修，绝不静默跳过断言。 */
-const loadHostDependent = async (url, label) => {
-  try {
-    return await import(url)
-  } catch (error) {
-    console.error('FATAL: 宿主闭包不完整，无法加载构建产物 —— 拒绝静默跳过（断言不执行即不算通过）。')
-    console.error(`       产物：${label}`)
-    console.error(`       原因：${error && error.message ? error.message : String(error)}`)
-    console.error(`       宿主闭包：DSH_HOST_SCOPE=${HOST_SCOPE}（存在=${existsSync(HOST_SCOPE)}${existsSync(HOST_SCOPE) && !hostScopeUsable ? '，但当前 Node 无 module.registerHooks → 无法回填' : ''}）`)
-    console.error('       修法：把缺失的 @deepseek-ai/* 宿主 peer 装进 devDependencies（并同步 package-lock.json），')
-    console.error('             或用 DSH_HOST_SCOPE 指向宿主真闭包（装机侧 profiles/web/node_modules/@deepseek-ai）。')
-    process.exit(1)
-  }
-}
+const { HOST_SCOPE, hostFilled, loadHostDependent } = await installHostClosure()
 
 const catalog = await import(pathToFileURL(join(root, 'lib', 'catalog.js')).href)
 const index = await loadHostDependent(pathToFileURL(join(root, 'lib', 'index.js')).href, 'lib/index.js')
@@ -95,6 +60,18 @@ const checkAsync = async (label, fn) => {
 }
 
 // mcp_call 前缀归一化（2026-08-22 修补：双重前缀缺陷回归测试）
+check('isOfficialManagerServerEntry：仅识别官方 manager/server 行（含 disabled 行跳过依据）', () => {
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-manager/server', config: { serverName: 'x' } } }), true)
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'x' } } }), false)
+  assert.equal(index.isOfficialManagerServerEntry({ options: { name: '@deepseek-ai/dsh-mcp-manager', config: {} } }), false)
+})
+check('hiddenForAssembly：官方 on-demand load_tools 不豁免，仍统一 deny mcp__*', () => {
+  const hiddenServer = new Map([['x', false]])
+  assert.equal(index.hiddenForAssembly('mcp__x__load_tools', { on: true, hideAll: false }, hiddenServer), true)
+  assert.equal(index.hiddenForAssembly('mcp__x__echo', { on: true, hideAll: true }, new Map()), true)
+  assert.equal(index.hiddenForAssembly('dsh_mcp_search', { on: true, hideAll: true }, new Map()), false)
+})
+
 check('normalizeToolName：裸名原样透传', () => {
   assert.equal(index.normalizeToolName('exa', 'web_search_exa'), 'web_search_exa')
 })
@@ -205,6 +182,25 @@ check('searchCatalog 空 query 返回空；limit 被尊重（P3 缺省 8）', ()
   assert.ok(catalog.searchCatalog(c, 'read write navigate integ matrix addr url', 2).length <= 2)
 })
 
+check('searchCatalog：keep 过滤先于 top-K 截断（C-obs1：禁用工具不得占满 K 名额）', () => {
+  const c = {
+    srv: {
+      tools: [
+        { name: 'mcp__srv__alpha', description: 'target one', parameters: {} },
+        { name: 'mcp__srv__beta', description: 'target two', parameters: {} },
+      ],
+      fetchedAt: 1,
+      source: 'live',
+    },
+  }
+  // alpha 同分靠前：旧实现先 slice(0,1) 再过滤禁用 → 命中空；现在过滤在打分/截断前 → 命中 beta
+  const hits = catalog.searchCatalog(c, 'target', 1, undefined, (name) => name !== 'mcp__srv__alpha')
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].tool.name, 'mcp__srv__beta')
+  assert.equal(catalog.searchCatalog(c, 'target', 1)[0].tool.name, 'mcp__srv__alpha', '不传 keep 时默认行为不变')
+  assert.equal(catalog.searchCatalog(c, 'target', 1, 'srv', () => false).length, 0)
+})
+
 check('listServer 分页上限钳制 200（W4）', () => {
   const c = buildCatalog()
   const page = catalog.listServer(c, 'chrome', 0, 9999)
@@ -239,34 +235,41 @@ check('serverOfMcp 解析 server 名', () => {
 })
 
 // 持久化往返：临时目录
-await checkAsync('catalog 持久化往返（临时目录）', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-selftest-'))
-  try {
-    const c = buildCatalog()
-    await catalog.saveCatalog(dir, c)
-    const loaded = await catalog.loadCatalog(dir)
-    assert.deepEqual(Object.keys(loaded).sort(), Object.keys(c).sort())
-    assert.deepEqual(loaded.cheatengine.tools.map((t) => t.name), c.cheatengine.tools.map((t) => t.name))
-    assert.equal(loaded.chrome.tools[0].description, '导航到 URL')
-    assert.equal(loaded.calcmcp.fetchedAt, undefined || 1 || loaded.calcmcp.fetchedAt) // 字段存在即可
-    // 原子写：不应留下 tmp 文件
-    assert.throws(() => readFileSync(join(dir, 'catalog.json.tmp'), 'utf8'))
-    // 文件确实存在
-    readFileSync(join(dir, 'catalog.json'), 'utf8')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('catalog 持久化往返（临时目录）', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  const c = buildCatalog()
+  await catalog.saveCatalog(dir, c)
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(Object.keys(loaded).sort(), Object.keys(c).sort())
+  assert.deepEqual(loaded.cheatengine.tools.map((t) => t.name), c.cheatengine.tools.map((t) => t.name))
+  assert.equal(loaded.chrome.tools[0].description, '导航到 URL')
+  assert.equal(loaded.calcmcp.fetchedAt, 1) // 字段存在即可：原值 1 经持久化往返仍为 1
+  // 原子写：不应留下 tmp 文件
+  assert.throws(() => readFileSync(join(dir, 'catalog.json.tmp'), 'utf8'))
+  // 文件确实存在
+  readFileSync(join(dir, 'catalog.json'), 'utf8')
+}))
 
-await checkAsync('loadCatalog 缺失目录返回空', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-selftest-'))
-  try {
-    const loaded = await catalog.loadCatalog(dir)
-    assert.deepEqual(loaded, {})
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('loadCatalog 缺失目录返回空', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(loaded, {})
+}))
+
+await checkAsync('loadCatalog：形状校验丢弃坏条目、保留合法 server，search/list 不再抛 TypeError（C-obs3）', () => withTempDir('dsh-mcp-selftest-', async (dir) => {
+  writeFileSync(join(dir, 'catalog.json'), JSON.stringify({
+    bad: {},
+    bad2: { tools: 'not-an-array', fetchedAt: 1, source: 'live' },
+    bad3: null,
+    ok: { tools: [{ name: 'mcp__ok__t', description: 'd', parameters: {} }, { name: 42 }, null], fetchedAt: 5, source: 'live' },
+  }), 'utf8')
+  const loaded = await catalog.loadCatalog(dir)
+  assert.deepEqual(Object.keys(loaded), ['ok'])
+  assert.deepEqual(loaded.ok.tools.map((t) => t.name), ['mcp__ok__t'])
+  assert.equal(loaded.ok.fetchedAt, 5)
+  assert.equal(loaded.ok.source, 'live')
+  assert.deepEqual(catalog.searchCatalog(loaded, 'zzz'), [])
+  assert.equal(catalog.listServer(loaded, 'bad').found, false)
+  assert.equal(catalog.listServer(loaded, 'ok').tools[0].name, 'mcp__ok__t')
+}))
 
 // setRowFlag 不动（回归护栏）
 check('setRowFlag 行为不变', () => {
@@ -513,58 +516,48 @@ check('toJsTemplate：单引号转义 \\\'，经 YAML 单引号标量翻倍后�
 })
 
 // ── project-mcp：工作空间 .dsh/mcps 扫描（根目录先读、子目录覆盖去重） ──────────
-await checkAsync('scanWorkspaceMcp：根目录 + 子目录都读，子目录覆盖根目录同名 server', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-scan-'))
-  try {
-    const mk = await import('node:fs/promises')
-    // 根目录 mcp.json：codegraph（根）+ anysearch
-    await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
-    await mk.writeFile(
-      join(dir, '.dsh', 'mcps', 'mcp.json'),
-      JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-root' }, anysearch: { url: 'http://root' } } }),
-    )
-    // 子目录 a：覆盖 codegraph（command 变 codegraph-sub）+ 新增 github
-    await mk.mkdir(join(dir, '.dsh', 'mcps', 'a'), { recursive: true })
-    await mk.writeFile(
-      join(dir, '.dsh', 'mcps', 'a', 'mcp.json'),
-      JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-sub' }, github: { command: 'gh' } } }),
-    )
-    // 子目录 b：新增 exa
-    await mk.mkdir(join(dir, '.dsh', 'mcps', 'b'), { recursive: true })
-    await mk.writeFile(join(dir, '.dsh', 'mcps', 'b', 'mcp.json'), JSON.stringify({ mcpServers: { exa: { url: 'http://exa' } } }))
+await checkAsync('scanWorkspaceMcp：根目录 + 子目录都读，子目录覆盖根目录同名 server', () => withTempDir('dsh-mcp-scan-', async (dir) => {
+  const mk = await import('node:fs/promises')
+  // 根目录 mcp.json：codegraph（根）+ anysearch
+  await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
+  await mk.writeFile(
+    join(dir, '.dsh', 'mcps', 'mcp.json'),
+    JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-root' }, anysearch: { url: 'http://root' } } }),
+  )
+  // 子目录 a：覆盖 codegraph（command 变 codegraph-sub）+ 新增 github
+  await mk.mkdir(join(dir, '.dsh', 'mcps', 'a'), { recursive: true })
+  await mk.writeFile(
+    join(dir, '.dsh', 'mcps', 'a', 'mcp.json'),
+    JSON.stringify({ mcpServers: { codegraph: { command: 'codegraph-sub' }, github: { command: 'gh' } } }),
+  )
+  // 子目录 b：新增 exa
+  await mk.mkdir(join(dir, '.dsh', 'mcps', 'b'), { recursive: true })
+  await mk.writeFile(join(dir, '.dsh', 'mcps', 'b', 'mcp.json'), JSON.stringify({ mcpServers: { exa: { url: 'http://exa' } } }))
 
-    const warnings = []
-    const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
-    // 三个来源的 server 都在（根 2 + 子 a 2 + 子 b 1 = 4 个去重后）
-    assert.deepEqual(Object.keys(servers).sort(), ['anysearch', 'codegraph', 'exa', 'github'])
-    // 子目录覆盖根目录：codegraph 用子目录 a 的 command
-    assert.equal(servers.codegraph.command, 'codegraph-sub')
-    assert.equal(servers.codegraph.transport, 'stdio')
-    // 根目录保留未被覆盖的
-    assert.equal(servers.anysearch.url, 'http://root')
-    assert.equal(warnings.length, 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  const warnings = []
+  const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
+  // 三个来源的 server 都在（根 2 + 子 a 2 + 子 b 1 = 4 个去重后）
+  assert.deepEqual(Object.keys(servers).sort(), ['anysearch', 'codegraph', 'exa', 'github'])
+  // 子目录覆盖根目录：codegraph 用子目录 a 的 command
+  assert.equal(servers.codegraph.command, 'codegraph-sub')
+  assert.equal(servers.codegraph.transport, 'stdio')
+  // 根目录保留未被覆盖的
+  assert.equal(servers.anysearch.url, 'http://root')
+  assert.equal(warnings.length, 0)
+}))
 
-await checkAsync('scanWorkspaceMcp：无 .dsh/mcps 目录 → 空；坏 JSON 跳过并告警', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mcp-scan-'))
-  try {
-    // 无目录 → 空
-    assert.deepEqual(await index.scanWorkspaceMcp(dir), {})
-    // 坏 JSON → 跳过 + warn
-    const mk = await import('node:fs/promises')
-    await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
-    await mk.writeFile(join(dir, '.dsh', 'mcps', 'mcp.json'), '{bad json')
-    const warnings = []
-    const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
-    assert.deepEqual(servers, {})
-    assert.ok(warnings.length > 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await checkAsync('scanWorkspaceMcp：无 .dsh/mcps 目录 → 空；坏 JSON 跳过并告警', () => withTempDir('dsh-mcp-scan-', async (dir) => {
+  // 无目录 → 空
+  assert.deepEqual(await index.scanWorkspaceMcp(dir), {})
+  // 坏 JSON → 跳过 + warn
+  const mk = await import('node:fs/promises')
+  await mk.mkdir(join(dir, '.dsh', 'mcps'), { recursive: true })
+  await mk.writeFile(join(dir, '.dsh', 'mcps', 'mcp.json'), '{bad json')
+  const warnings = []
+  const servers = await index.scanWorkspaceMcp(dir, (msg) => warnings.push(msg))
+  assert.deepEqual(servers, {})
+  assert.ok(warnings.length > 0)
+}))
 
 // ── add-skill：buildSkillMd / isValidSkillName（创建技能的纯逻辑） ───────────────
 check('isValidSkillName：kebab-case 合法/非法', () => {
@@ -608,6 +601,18 @@ await checkAsync('setToolDisabled：未注册 owner 的 server 视为全局（�
   assert.ok(index.isToolDisabled('mcp__projsrv__x', 'C:\\ws-a'))
   await index.setToolDisabled('projsrv', 'mcp__projsrv__x', false, false)
   assert.ok(!index.isToolDisabled('mcp__projsrv__x'))
+})
+
+await checkAsync('setToolDisabled：拒绝裸名/跨 server/空工具名，不污染内存表；合法全名仍可写', async () => {
+  await index.loadDisabledTools()
+  for (const bad of ['foo', 'mcp__other__x', 'mcp__globalsrv__', 'globalsrv__x', 'mcp__globalsrv']) {
+    await assert.rejects(() => index.setToolDisabled('globalsrv', bad, true, false), /full tool name/)
+  }
+  assert.equal(index.disabledToolsOf('globalsrv').size, 0)
+  await index.setToolDisabled('globalsrv', 'mcp__globalsrv__ok', true, false)
+  assert.ok(index.isToolDisabled('mcp__globalsrv__ok'))
+  await index.setToolDisabled('globalsrv', 'mcp__globalsrv__ok', false, false)
+  assert.equal(index.disabledToolsOf('globalsrv').size, 0)
 })
 
 // ── 工具级批量禁用（setToolsDisabledBulk：一次读-改-写，与单点同表同源） ─────────
@@ -823,13 +828,13 @@ check('parsePresetMcpText：引号值去引号 + transport 缺席为 null', () =
   assert.equal(parsed.get('mcp-notransport').transport, null)
 })
 
-// ── 0.5.6 预设直通：findPresetRowByServerName 薄封装（compositionInventory+resolve+read） ──
+// ── 0.5.6 预设直通（0.1.7 读数源改 readDocument）：findPresetRowByServerName 薄封装 ──
 await checkAsync('findPresetRowByServerName：按 serverName 定位 standing 行（含 mcp-anki 例外回落）', async () => {
   const rows = [
-    { entryId: 'include:agent-presets:mcp-filesystem', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: true, fiberState: 2 },
-    { entryId: 'include:agent-presets:mcp-exa', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: false },
-    { entryId: 'include:agent-presets:mcp-anki', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: false },
-    { entryId: 'include:agent-presets:persona', moduleName: '@deepseek-ai/dsh-persona', enabled: true },
+    { entryId: 'mcp-filesystem', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: true, fiberState: 2 },
+    { entryId: 'mcp-exa', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: false },
+    { entryId: 'mcp-anki', moduleName: '@deepseek-ai/dsh-mcp-client', enabled: false },
+    { entryId: 'persona', moduleName: '@deepseek-ai/dsh-persona', enabled: true },
   ]
   const text = [
     '- id: mcp-filesystem',
@@ -851,11 +856,13 @@ await checkAsync('findPresetRowByServerName：按 serverName 定位 standing 行
     '- id: persona',
     "  name: '@deepseek-ai/dsh-persona'",
   ].join('\n')
+  // 0.1.7：声明行的 Loader 行 id 由 ctx.loader.entries() 里 config.id 相同者反查
+  const declRow = { options: { id: 'preset-standard-mcp', name: '@deepseek-ai/dsh-agent-preset', config: { id: 'standard-mcp', plugins: [] } } }
   const ctx = {
+    loader: { entries: () => [declRow] },
     agentPresets: {
       compositionInventory: async () => [{ id: 'standard-mcp', rows }],
-      resolve: async () => ({ path: '/preset/agent.cordis.yml' }),
-      read: async () => text,
+      readDocument: async () => ({ agentPreset: 'standard-mcp', content: text }),
     },
   }
   const fs = await index.findPresetRowByServerName(ctx, 'standard-mcp', 'filesystem')
@@ -865,7 +872,7 @@ await checkAsync('findPresetRowByServerName：按 serverName 定位 standing 行
   assert.equal(fs.disabled, false)
   assert.equal(fs.running, true)
   assert.equal(fs.toolCallTimeoutMs, 60000)
-  assert.equal(fs.file, '/preset/agent.cordis.yml')
+  assert.equal(fs.presetRowId, 'preset-standard-mcp')
   const exa = await index.findPresetRowByServerName(ctx, 'standard-mcp', 'exa')
   assert.ok(exa)
   assert.equal(exa.disabled, true)
@@ -884,6 +891,64 @@ await checkAsync('findPresetRowByServerName：按 serverName 定位 standing 行
 
 check('findPresetRowByServerName 经构建产物导出（index 转出）', () => {
   assert.equal(typeof index.findPresetRowByServerName, 'function')
+})
+
+check('parsePresetMcpText：容忍双空格 / 行尾注释 / 整块缩进的 id 行（E-obs3）', () => {
+  const text = [
+    '-  id: mcp-a',
+    '  serverName: a',
+    '  command: run-a',
+    '- id: mcp-b # note',
+    '  serverName: b',
+    '  command: run-b',
+    '',
+  ].join('\n')
+  const parsed = index.parsePresetMcpText(text)
+  assert.deepEqual([...parsed.keys()], ['mcp-a', 'mcp-b'])
+  assert.equal(parsed.get('mcp-a').command, 'run-a')
+  assert.equal(parsed.get('mcp-b').command, 'run-b')
+  // 整份文档统一缩进 2 格（首个行 id 的缩进即序列缩进）
+  const indented = index.parsePresetMcpText([
+    '  - id: mcp-i1',
+    '    serverName: i1',
+    '    command: run-i1',
+    '  - id: mcp-i2',
+    '    serverName: i2',
+    '    command: run-i2',
+  ].join('\n'))
+  assert.deepEqual([...indented.keys()], ['mcp-i1', 'mcp-i2'])
+  assert.equal(indented.get('mcp-i2').command, 'run-i2')
+  // 审查 WARN：块标量内更深缩进的文本 `- id: ...` 不得被误当新预设行切块
+  const scalar = index.parsePresetMcpText([
+    '- id: mcp-real',
+    '  serverName: r',
+    '  command: run-r',
+    '  args:',
+    '    - |',
+    '      - id: mcp-fake',
+    '        command: fake',
+    '- id: mcp-next',
+    '  serverName: n',
+    '  command: run-n',
+  ].join('\n'))
+  assert.deepEqual([...scalar.keys()], ['mcp-real', 'mcp-next'])
+  assert.ok(!scalar.has('mcp-fake'), '块标量里的 - id: 不是行边界')
+})
+
+check('parsePresetMcpText：env 嵌套值检测跨空行/注释（E-obs3）', () => {
+  const row = index.parsePresetMcpText([
+    '- id: mcp-env3',
+    '  env:',
+    '    A: value-a',
+    '',
+    '    # comment',
+    '    B: value-b',
+    '      child: nested',
+    '    C: value-c',
+  ].join('\n')).get('mcp-env3')
+  assert.equal(row.env.A, 'value-a')
+  assert.equal(row.env.B, undefined, '下一内容行更深缩进 → 嵌套值跳过')
+  assert.equal(row.env.C, 'value-c')
 })
 
 // ── P1 直读：parsePresetMcpText 全键抓取（command/args/env/cwd/url/headers/failOnStartupError） ──
@@ -1141,7 +1206,7 @@ await checkAsync('gatewayCall：JSON 字符串 arguments 归一化下沉（WARN-
   let seen = null
   const { ctx, control, state } = makeGatewayHarness(
     { rowId: 'mcp-filesystem', serverName: 'filesystem', transport: 'stdio', disabled: false, running: true },
-    { get: () => ({}), execute: async (exec) => { seen = exec.arguments; return { content: [{ type: 'text', text: 'ok' }] } } },
+    { get: () => ({}), execute: async (exec) => { seen = exec.calls?.[0]?.arguments ?? exec.arguments; return { content: [{ type: 'text', text: 'ok' }] } } },
   )
   const out = await index.gatewayCall(ctx, control, state, 'filesystem', 'read_text_file', '{"path": "README.md"}', { signal: AbortSignal.timeout(5000), agent: undefined })
   assert.equal(out, 'ok')
@@ -1221,8 +1286,8 @@ await checkAsync('ensureOpenMounts：关意图即拆+同轮不重建（WARN-3/BL
     remove: async (entryId) => { removed.push(entryId); return undefined },
   }
   const rows = [
-    { serverName: 'exa', rowId: 'mcp-exa', file: '/p/agent.cordis.yml', disabled: false, config: { serverName: 'exa', transport: 'stdio', command: 'x' } },
-    { serverName: 'chrome', rowId: 'mcp-chrome', file: '/p/agent.cordis.yml', disabled: false, config: { serverName: 'chrome', transport: 'stdio', command: 'x' } },
+    { serverName: 'exa', rowId: 'mcp-exa', presetRowId: 'preset-standard-mcp', disabled: false, config: { serverName: 'exa', transport: 'stdio', command: 'x' } },
+    { serverName: 'chrome', rowId: 'mcp-chrome', presetRowId: 'preset-standard-mcp', disabled: false, config: { serverName: 'chrome', transport: 'stdio', command: 'x' } },
   ]
   const fakeCtx = { loader: fakeLoader, logger: {}, agents: { roots: () => [], list: () => [] }, agentPresets: { composedPreset: () => 'p' } }
   const { ensureOpenMounts: ensure, createGatewayState: mkState } = index
@@ -1234,7 +1299,7 @@ await checkAsync('ensureOpenMounts：关意图即拆+同轮不重建（WARN-3/BL
       ctx: fakeCtx,
       control: {},
       state,
-      listRows: async () => ({ rows, presetPath: '/p/agent.cordis.yml' }),
+      listRows: async () => ({ rows, presetRowId: 'preset-standard-mcp' }),
       readIntents: async () => ({ 'mcp-exa': { desired: true, lastApplied: false } }),
     },
     'p',
@@ -1250,6 +1315,42 @@ await checkAsync('ensureOpenMounts：关意图即拆+同轮不重建（WARN-3/BL
   assert.deepEqual(created, ['gw-mcp-chrome'])
   assert.deepEqual(out.mounted, ['chrome'])
   assert.equal(state.syncing, false)
+})
+
+await checkAsync('ensureOpenMounts：意图读取失败 fail-closed —— 不拆不挂，不回退挂载真值表（A-obs3）', async () => {
+  const created = []
+  const removed = []
+  const fakeLoader = {
+    entries: () => [],
+    create: async (row) => { created.push(row.id); return { id: row.id } },
+    remove: async (entryId) => { removed.push(entryId); return undefined },
+  }
+  const rows = [
+    { serverName: 'exa', rowId: 'mcp-exa', presetRowId: 'preset-standard-mcp', disabled: false, config: { serverName: 'exa', transport: 'stdio', command: 'x' } },
+  ]
+  const fakeCtx = { loader: fakeLoader, logger: {}, agents: { roots: () => [], list: () => [] }, agentPresets: { composedPreset: () => 'p' } }
+  const { ensureOpenMounts: ensure, createGatewayState: mkState } = index
+  const state = mkState()
+  state.mounts.set('exa', 1)
+  state.entryIds.set('exa', 'gw-mcp-exa')
+  const out = await ensure(
+    {
+      ctx: fakeCtx,
+      control: {},
+      state,
+      listRows: async () => ({ rows, presetRowId: 'preset-standard-mcp' }),
+      readIntents: async () => { throw new Error('state.json corrupted') },
+    },
+    'p',
+  )
+  assert.deepEqual(created, [], '意图不可读时不得挂载（否则会重新拉起用户关闭的 server）')
+  assert.deepEqual(removed, [], '意图不可读时也不得拆行')
+  assert.deepEqual(out.mounted, [])
+  assert.equal(out.skipped.length, 0, '未进入挂载真值表（不把不可读当无意图）')
+  assert.equal(state.lastCheck?.ok, false)
+  assert.ok(String(state.lastCheck?.detail).includes('readIntents failed'))
+  assert.equal(state.syncing, false)
+  assert.equal(state.mounts.has('exa'), true, '账本未被改动，下轮可重试')
 })
 
 await checkAsync('gatewayCall：loader行走callViaLoaderEntry分支（B1，不再miss）', async () => {
@@ -1285,7 +1386,8 @@ await checkAsync('gatewayCall：loader行禁用时ensureEnabled开启后执行�
   const state = { refCounts: new Map(), lastUsed: new Map(), aiEnabled: new Set() }
   const out = await index.gatewayCall(ctx, control, state, 'proj2', 'do_thing', {}, { signal: AbortSignal.timeout(5000), agent: undefined })
   assert.equal(out, 'opened')
-  assert.deepEqual(updated, { disabled: false })
+  assert.equal(updated, null, '语义甲：ensureEnabledGateway no-op，不再回写 loader disabled')
+
 })
 
 check('checkChildVisible：恒为双工具才 PASS', () => {
@@ -1524,13 +1626,65 @@ await checkAsync('modelsCatalog：超时后迟到的真实抓取结果仍写缓�
   }),
 )
 
+await checkAsync('modelsCatalog：新抓取先完成写缓存后，更早启动的迟到结果不得覆盖（B-obs5）', () =>
+  withKeepAlive(async () => {
+    index.__resetModelsCache()
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const slow = {
+      listProviders: () => [{ id: 'p-old', name: 'OLD' }],
+      listModels: async () => {
+        await gate
+        return [{ id: 'm-old', name: 'M-OLD' }]
+      },
+    }
+    const timedOut = await index.modelsCatalog(slow, 20)
+    assert.deepEqual(timedOut.providers, [], '超时那次仍按空目录返回')
+    // B 接手：同一次超时清掉 inflight 后，新抓取先完成并写入缓存
+    const fast = {
+      listProviders: () => [{ id: 'p-new', name: 'NEW' }],
+      listModels: async () => [{ id: 'm-new', name: 'M-NEW' }],
+    }
+    const fresh = await index.modelsCatalog(fast, 200)
+    assert.deepEqual(fresh.providers, [{ provider: 'p-new', name: 'NEW', models: [{ id: 'm-new', name: 'M-NEW' }] }])
+    // A 迟到 resolve：旧结果不得覆盖 B，也不得续 TTL
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    let calls = 0
+    const probe = {
+      listProviders: () => {
+        calls += 1
+        return []
+      },
+      listModels: async () => [],
+    }
+    const hit = await index.modelsCatalog(probe, 200)
+    assert.equal(calls, 0, 'B 写入的缓存仍在，不应重新扇出')
+    assert.equal(hit.cached, true)
+    assert.deepEqual(hit.providers, [{ provider: 'p-new', name: 'NEW', models: [{ id: 'm-new', name: 'M-NEW' }] }], '迟到的旧抓取不得覆盖新抓取的结果')
+    index.__resetModelsCache()
+  }),
+)
+
 // ── 中间层隐藏范围与覆盖表（P3b：state.ts 两个 getter）─────────────────
-check('stateMiddleLayerHides：缺省 disabled，只有显式 all 才切换', () => {
-  assert.equal(index.stateMiddleLayerHides({}), 'disabled')
-  assert.equal(index.stateMiddleLayerHides({ config: {} }), 'disabled')
+check('stateMiddleLayerHides：缺省 all（0.6.x 新默认），显式 disabled 与非法值回退 disabled', () => {
+  assert.equal(index.stateMiddleLayerHides({}), 'all')
+  assert.equal(index.stateMiddleLayerHides({ config: {} }), 'all')
   assert.equal(index.stateMiddleLayerHides({ config: { middleLayerHides: 'all' } }), 'all')
+  // 显式 disabled 仍是 disabled（'disabled' 档行为不变）
+  assert.equal(index.stateMiddleLayerHides({ config: { middleLayerHides: 'disabled' } }), 'disabled')
   // 非法值不得静默变成 all（会让所有模型突然失去全部 MCP 直连工具）
   assert.equal(index.stateMiddleLayerHides({ config: { middleLayerHides: 'nonsense' } }), 'disabled')
+})
+
+check('stateIdleUnload：显式布尔优先，缺省回退 cordis Config 默认（闲置卸载开关）', () => {
+  assert.equal(index.stateIdleUnload({}), false)
+  assert.equal(index.stateIdleUnload({}, true), true)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: true } }, false), true)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: false } }, true), false)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: 'yes' } }, true), true, '非布尔值忽略并回退 fallback')
 })
 
 check('stateAutoManageByRoute：非布尔值与空键一律丢弃，缺省空表', () => {
@@ -1594,65 +1748,7 @@ check('G2：任一会话判定 on ⇒ needed 必为 true（穷举 master × 覆�
   }
 })
 
-// ── G1：装配过滤按模型 gate 投放控制工具 ───────────────────────────────
-/** 假 assembly 上下文：抓 system-prompt/assemble 监听器，直接喂一次装配。 */
-const assembleHarness = (visibility, gateFor) => {
-  let listener = null
-  const ctx = {
-    root: {
-      on: (event, fn) => {
-        if (event === 'system-prompt/assemble') listener = fn
-        return () => {
-          listener = null
-        }
-      },
-    },
-    effect: (fn) => fn(),
-  }
-  const dispose = index.installMcpVisibilityFilter(ctx, () => visibility, gateFor)
-  return {
-    dispose,
-    run: async (names, agent) => {
-      assert.ok(listener, 'system-prompt/assemble 监听未注册')
-      const assembly = { tools: names.map((name) => ({ name })) }
-      const out = await listener(assembly, { agent }, async () => assembly)
-      return out.tools.map((tool) => tool.name)
-    },
-  }
-}
-
-await checkAsync('G1：控制工具只投放给 gate 打开的模型（gate 命中的必须是新名常量）', async () => {
-  const visibility = new Map([
-    ['exa', true],
-    ['closed', false],
-  ])
-  const h = assembleHarness(visibility, (agent) => ({ on: agent?.id === 'gated-on', hideAll: false }))
-  const tools = ['mcp__exa__web_search', 'mcp__closed__x', 'dsh_mcp_search', 'dsh_mcp_call', 'read']
-  // gate 开：控制工具投放；可见 server 留、停用 server 去
-  assert.deepEqual(await h.run(tools, { id: 'gated-on' }), ['mcp__exa__web_search', 'dsh_mcp_search', 'dsh_mcp_call', 'read'])
-  // gate 关：控制工具一个不投放
-  assert.deepEqual(await h.run(tools, { id: 'gated-off' }), ['mcp__exa__web_search', 'read'])
-  // 无 agent（诊断装配）：gateFor 收 undefined → 与 gate 关同侧
-  assert.deepEqual(await h.run(tools, undefined), ['mcp__exa__web_search', 'read'])
-  // 反面证据：旧名字面量不在 CONTROL_TOOL_NAMES 里 → 不受 gate 约束，会漏给 gate 关的模型。
-  // 这正是「控制工具改名必须与 gate 同批原子落地」的原因（G1）。
-  assert.deepEqual(await h.run(['mcp_search', 'mcp_call'], { id: 'gated-off' }), ['mcp_search', 'mcp_call'])
-  h.dispose()
-})
-
-await checkAsync('G1/hideAll：hideAll 只对 gate 打开的模型生效（gate 关的模型照常直连）', async () => {
-  const visibility = new Map([
-    ['exa', true],
-    ['closed', false],
-  ])
-  const h = assembleHarness(visibility, (agent) => ({ on: agent?.id === 'gated-on', hideAll: true }))
-  const tools = ['mcp__exa__web_search', 'mcp__closed__x', 'dsh_mcp_search', 'dsh_mcp_call', 'read']
-  // gate 开 + hideAll：一个 mcp__ 都不直连，但控制工具必须在（否则模型无路取用）
-  assert.deepEqual(await h.run(tools, { id: 'gated-on' }), ['dsh_mcp_search', 'dsh_mcp_call', 'read'])
-  // gate 关：hideAll 不生效（B 会话不被 A 会话的中间层配置波及）
-  assert.deepEqual(await h.run(tools, { id: 'gated-off' }), ['mcp__exa__web_search', 'read'])
-  h.dispose()
-})
+// ── G1（装配过滤）：语义甲已移除 installMcpVisibilityFilter（隐藏由 restrict 负责），原 G1 装配过滤断言随之移除；判定核心 hiddenForAssembly 仍由 filter.ts 导出。
 
 // ── G3：能力摘要表口径必须与 hideAll 一致（评审风险 7）──────────────────
 check('G3：hideAll 下空查摘要不再宣称 server「对模型可见」', () => {
@@ -1666,6 +1762,9 @@ check('G3：hideAll 下空查摘要不再宣称 server「对模型可见」', ()
   )
   assert.ok(hidesAll.includes('10'), '数量仍需如实给出')
   assert.ok(hidesAll.includes('挂载'), 'hideAll 下 [开] 的语义应被说明为挂载态，而非模型可见')
+  const gateOff = index.buildSummaryHeader(10, 4, true, false)
+  assert.ok(gateOff.includes('未启用中间层隐藏') && gateOff.includes('直接可见'), 'gate 未对调用者生效时不得宣称隐藏全部 MCP')
+  assert.ok(!gateOff.includes('一律不直连'), '路由覆盖未启用隐藏的模型应得到与其装配一致的文案')
 })
 
 // ── 会话透传（0.6.0：面板把「当前会话」带给 host；取不到会话时必须与不透传逐字节相同）─────

@@ -3,9 +3,11 @@
  * 顶部上传区接受单个 SKILL.md / .md 文件 —— 原生解析 frontmatter 预填三栏
  * （零依赖，FileReader.text + 逐行 key: value，不解析 zip）。
  * 指令栏自适应高度：随内容增长，超过上限出滚动条。
- * 全部逻辑（token / 解析 / 提交）在本组件内部，views.tsx 只挂按钮与弹窗。
+ * 解析/提交在本组件内部；写令牌取自 http.ts 的整页共享缓存（F5），views.tsx 只挂按钮与弹窗。
  */
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { messageOf } from '../util'
+import { getPanelToken, invalidatePanelToken, tokenHeaders } from './http'
 
 interface Props {
   /** locale 翻译函数（由父级传入，与宿主 locale 插槽一致）。 */
@@ -17,6 +19,8 @@ interface Props {
   /** 创建成功后回调：父级负责刷新技能列表。 */
   onAdded: () => void
 }
+
+const BODY_MAX_HEIGHT = 340
 
 const C = {
   overlay: {
@@ -133,7 +137,7 @@ const C = {
     overflowY: 'auto' as const,
     resize: 'none' as const,
     minHeight: 160,
-    maxHeight: 340,
+    maxHeight: BODY_MAX_HEIGHT,
     fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace',
     whiteSpace: 'pre-wrap' as const,
   },
@@ -193,15 +197,6 @@ const C = {
     borderRadius: 6,
     padding: '8px 10px',
   },
-  success: {
-    fontSize: 12,
-    color: 'var(--dsw-alias-label-primary)',
-    background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
-    borderLeft: '3px solid var(--dsw-alias-state-success-primary)',
-    borderRadius: 6,
-    padding: '8px 10px',
-    wordBreak: 'break-all' as const,
-  },
   footer: {
     display: 'flex',
     justifyContent: 'flex-end',
@@ -233,38 +228,28 @@ export function AddSkillModal(props: Props): React.ReactElement {
   const [body, setBody] = useState('')
   const [target, setTarget] = useState<'global' | 'project'>('global')
   const [drag, setDrag] = useState(false)
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  // F-obs5：提交成功即关闭弹窗，弹窗内只展示失败原因（旧 result.ok 恒 false，success 分支与样式不可达）。
+  const [result, setResult] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const bodyRef = useRef<HTMLTextAreaElement | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
-
-  // 进程级 token：POST 前取一次并缓存（服务端随机令牌，阻断跨源盲写）
-  const tokenPromise = useRef<Promise<string | null> | null>(null)
-  const ensureToken = useCallback(() => {
-    if (!tokenPromise.current) {
-      tokenPromise.current = fetch('/api/mcp-skill-panel/token')
-        .then((r) => r.json() as Promise<{ token?: string }>)
-        .then((b) => b?.token ?? null)
-        .catch(() => null)
-    }
-    return tokenPromise.current
-  }, [])
 
   /** 指令栏自适应高度：内容增长撑开，超过 maxHeight 后内部滚动（出现滚动条）。 */
   const autoResize = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 340)}px`
+    el.style.height = `${Math.min(el.scrollHeight, BODY_MAX_HEIGHT)}px`
   }, [])
 
-  const onChangeBody = useCallback(
-    (value: string) => {
-      setBody(value)
-      autoResize()
-    },
-    [autoResize],
-  )
+  // 在 DOM 提交后量高（F-obs4）：旧实现在 setBody 后同步调 autoResize，量到的还是旧内容高度。
+  // 首挂载跳过，保持初始 rows 高度不变；之后输入或文件预填引起 body 变化都会重算。
+  const resizedBody = useRef(body)
+  useLayoutEffect(() => {
+    if (resizedBody.current === body) return
+    resizedBody.current = body
+    autoResize()
+  }, [body, autoResize])
 
   /** 上传 .md：原生解析 frontmatter 预填名字/描述，其余进指令栏。 */
   const onFile = useCallback(
@@ -278,14 +263,12 @@ export function AddSkillModal(props: Props): React.ReactElement {
           if (parsed.description) setDescription(parsed.description)
           setBody(parsed.body)
           setResult(null)
-          // 等状态写入后重算高度
-          requestAnimationFrame(autoResize)
         })
         .catch((error: unknown) => {
-          setResult({ ok: false, text: t('ri.addSkillError', { error: error instanceof Error ? error.message : String(error) }) })
+          setResult(t('ri.addSkillError', { error: messageOf(error) }))
         })
     },
-    [autoResize, t],
+    [t],
   )
 
   const nameValid = isValidSkillNameClient(name)
@@ -295,14 +278,14 @@ export function AddSkillModal(props: Props): React.ReactElement {
     setBusy(true)
     setResult(null)
     try {
-      const token = await ensureToken()
-      const headers: Record<string, string> = { 'content-type': 'application/json' }
-      if (token) headers['x-panel-token'] = token
+      const token = await getPanelToken()
+      const headers = tokenHeaders(token)
       const res = await fetch('/api/mcp-skill-panel/skill/add', {
         method: 'POST',
         headers,
         body: JSON.stringify({ name, description, body, target, workspace: workspace ?? undefined }),
       })
+      if (res.status === 401) invalidatePanelToken()
       const data = (await res.json()) as { ok: boolean; path?: string; error?: string }
       if (!data.ok || !data.path) throw new Error(data.error ?? 'add skill failed')
       // 成功：关闭弹窗（父级 onAdded 负责刷新列表）
@@ -310,11 +293,11 @@ export function AddSkillModal(props: Props): React.ReactElement {
       onClose()
     } catch (error) {
       // 失败：留在弹窗内展示原因（服务端错误、名字冲突、目标不可写等）
-      setResult({ ok: false, text: t('ri.addSkillError', { error: error instanceof Error ? error.message : String(error) }) })
+      setResult(t('ri.addSkillError', { error: messageOf(error) }))
     } finally {
       setBusy(false)
     }
-  }, [nameValid, name, description, body, target, workspace, ensureToken, t, onAdded, onClose])
+  }, [nameValid, name, description, body, target, workspace, t, onAdded, onClose])
 
   return (
     <div style={C.overlay} role="dialog" aria-modal="true" onClick={onClose}>
@@ -393,7 +376,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           <textarea
             ref={bodyRef}
             value={body}
-            onChange={(event) => onChangeBody(event.target.value)}
+            onChange={(event) => setBody(event.target.value)}
             placeholder={t('ri.addSkillBodyPh')}
             style={{ ...C.textarea, ...C.bodyTextarea }}
             spellCheck={false}
@@ -420,7 +403,7 @@ export function AddSkillModal(props: Props): React.ReactElement {
           )}
         </div>
 
-        {result && <div style={result.ok ? C.success : C.error}>{result.text}</div>}
+        {result && <div style={C.error}>{result}</div>}
 
         <div style={C.footer}>
           <button type="button" style={C.action} disabled={busy} onClick={onClose}>

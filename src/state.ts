@@ -7,21 +7,33 @@
  */
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
+import { readFile, rename, mkdir } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-write'
+import { messageOf } from './util'
 
 const LEGACY_STATE_DIR = join(homedir(), '.dsh', 'dsh-runtime-inventory')
-const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
+export const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
 const STATE_FILE = join(STATE_DIR, 'state.json')
 
-/** 每个预设文件（key=文件绝对路径）→ 每个 mcp 行 → 意图与上次物化状态。 */
+/**
+ * 0.1.7：key = **预设声明行的 Loader 行 id**（如 `preset-standard-mcp`）→ 每行 → 意图与
+ * 上次物化状态。不再是预设组合文件路径 —— 声明式预设没有独立文件（registry
+ * README.zh.md:46-48）；旧文件的键（路径形态）找不到对应声明行，由
+ * preset.syncPresetFiles / pending.applyStateResidue 自然跳过（死键，不需手工清理）。
+ */
 export interface McpRowState {
   /** toggle 时用户意图：是否停用 */
   desired: boolean
-  /** toggle 时该行在文件中的实际状态（true/false/null=无 disabled 键） */
+  /**
+   * 上次物化后的启停值（0.1.7 语义）。旧版是「该行在预设文件中的实际状态
+   * （true/false/null=无 disabled 键）」；预设没有文件后不再有外部修改比对，
+   * 本字段退化为物化账（供残留判定与回显）。
+   */
   lastApplied: boolean | null
   /**
    * 0.6.0：面板"更多配置"改过的挂载配置意图（键值形态，见 preset.EDITABLE_CONFIG_KEYS）。
-   * 运行期只写这里（安全）；由 syncPresetFiles 在启动早期物化进预设行的 `config:` 块。
+   * 运行期只写这里（安全）；由 syncPresetFiles 在启动早期经 configEditor 物化进
+   * 预设声明行的 `config`。
    * `appliedYaml` 记录**上次已物化**的值（YAML 文本形态），相等即无需重写 ——
    * 既幂等又能在配置变更后自动重写。
    */
@@ -69,6 +81,12 @@ export type StateFile = {
      *   停用 server 会连 claude 一起看不到，而这里只改装配可见性。
      */
     middleLayerHides?: 'disabled' | 'all'
+    /**
+     * 语义甲 Phase2：闲置卸载开关（面板「高级」里的开关，可运行期热切）。缺省时回退 cordis
+     * Config.idleUnload（默认 false=全量常驻）。开启后：启动仍全部连接探活，空闲超过
+     * keepAliveMs 的 server 从 mcpManager 卸载，下次 dsh_mcp_call 自动重挂。
+     */
+    idleUnload?: boolean
   }
 }
 
@@ -101,53 +119,101 @@ export function stateAutoManageByRoute(state: StateFile): Record<string, boolean
 }
 
 /**
- * 中间层隐藏范围（缺省 'disabled' = 旧行为）。
- * 只有显式 'all' 才切换：非法值不得变成 all —— 那会让所有命中中间层的模型
- * 突然失去全部 MCP 直连工具（静默的大范围行为变化）。
+ * 中间层隐藏范围（缺省 'all' = 新默认，0.6.x 起翻转）。
+ * 未设置 → 'all'；显式 'all' → 'all'；显式 'disabled' 与非法值 → 'disabled'
+ * （保守回退）：非法值不得静默变 all —— 那会让所有命中中间层的模型突然失去
+ * 全部 MCP 直连工具（静默的大范围行为变化），宁可退回较窄的 disabled 档。
  */
 export function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all' {
-  return state.config?.middleLayerHides === 'all' ? 'all' : 'disabled'
+  const raw = state.config?.middleLayerHides
+  if (raw === undefined) return 'all'
+  return raw === 'all' ? 'all' : 'disabled'
+}
+
+/** 闲置卸载开关：state 显式布尔优先，否则回退 cordis Config.idleUnload（缺省 false）。 */
+export function stateIdleUnload(state: StateFile, fallback = false): boolean {
+  const raw = state.config?.idleUnload
+  return typeof raw === 'boolean' ? raw : fallback
 }
 
 let stateCache: StateFile | null = null
-let stateDirty = false
+/** 最近一次 state.json 读取/解析失败的原因（null=最近一次读取正常）；供严格读者区分「无数据」与「读坏了」。 */
+let stateReadError: string | null = null
+/** 状态版本：每次 writeState 调用 +1；只有写盘成功后才推进 persistedStateVersion。 */
+let stateVersion = 0
+let persistedStateVersion = 0
 let stateWriteChain: Promise<void> = Promise.resolve()
 
+function parseStateJson(text: string): StateFile {
+  const parsed = JSON.parse(text) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('state.json top-level is not an object')
+  return parsed as StateFile
+}
+
 export async function readState(): Promise<StateFile> {
-  if (stateCache) return stateCache
+  // 上次读取失败（stateReadError 非 null）时不吃缓存的 {}：重试读取，文件修复后即可自愈
+  // （网关下一轮/collect 下一次请求恢复；成功或再次失败都会刷新 stateReadError）。
+  if (stateCache && stateReadError === null) return stateCache
+  stateReadError = null
   let parsed: StateFile
   try {
-    parsed = JSON.parse(await readFile(STATE_FILE, 'utf8')) as StateFile
-  } catch {
-    // 0.2.0 改名迁移：旧状态目录（dsh-runtime-inventory）有数据则搬过来
-    try {
-      const legacy = join(LEGACY_STATE_DIR, 'state.json')
-      const text = await readFile(legacy, 'utf8')
-      await mkdir(STATE_DIR, { recursive: true })
-      await rename(legacy, STATE_FILE)
-      parsed = JSON.parse(text) as StateFile
-    } catch {
+    parsed = parseStateJson(await readFile(STATE_FILE, 'utf8'))
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code
+    if (code !== 'ENOENT') {
+      // C-obs4：损坏/不可读不再静默当作空状态 —— 记录原因，readStateStatus 的调用方据此报错。
+      stateReadError = messageOf(error)
       parsed = {}
+    } else {
+      // 0.2.0 改名迁移：旧状态目录（dsh-runtime-inventory）有数据则搬过来
+      try {
+        const legacy = join(LEGACY_STATE_DIR, 'state.json')
+        const text = await readFile(legacy, 'utf8')
+        await mkdir(STATE_DIR, { recursive: true })
+        await rename(legacy, STATE_FILE)
+        parsed = parseStateJson(text)
+      } catch (legacyError) {
+        if ((legacyError as { code?: string } | undefined)?.code !== 'ENOENT') stateReadError = messageOf(legacyError)
+        parsed = {}
+      }
     }
   }
   stateCache = parsed
   return parsed
 }
 
+/**
+ * 严格读取：区分「文件不存在/空状态」与「读取或解析失败」（C-obs4 / A-obs3）。
+ * readState 保持旧契约（失败回 {}），本函数把失败原因透出给需要 fail-closed 的调用方
+ * （网关读关意图、collect 的 errors 列表）。
+ */
+export async function readStateStatus(): Promise<{ ok: boolean; state: StateFile; error?: string }> {
+  const state = await readState()
+  return stateReadError === null ? { ok: true, state } : { ok: false, state, error: stateReadError }
+}
+
 export async function writeState(state: StateFile): Promise<void> {
   stateCache = state
-  stateDirty = true
-  stateWriteChain = stateWriteChain
+  stateReadError = null
+  stateVersion += 1
+  const myVersion = stateVersion
+  // 串行队列 + 合并：前一笔在飞期间多次 writeState 时，队首任务写的是最新 stateCache，
+  // 后续任务发现「已落盘版本 ≥ 自己的版本」即复用那次成功结果（不重复 IO）。
+  // B-obs3：旧实现用一个全局 dirty 位并在 I/O 前清掉 —— A 写失败时 B 的任务看到
+  // dirty=false 直接成功返回，但 B 的状态从未落盘。改为按版本记账：只有真正写盘
+  // 成功才推进 persistedStateVersion；失败不推进，排队的后续任务会继续尝试落盘。
+  const task = stateWriteChain
     .catch(() => {})
     .then(async () => {
-      if (!stateDirty) return
-      stateDirty = false
+      if (persistedStateVersion >= myVersion) return
+      const targetVersion = stateVersion
       const current = stateCache ?? state
       await mkdir(STATE_DIR, { recursive: true })
-      await writeFile(`${STATE_FILE}.tmp`, JSON.stringify(current, null, 2), 'utf8')
-      await rename(`${STATE_FILE}.tmp`, STATE_FILE)
+      await writeFileAtomic(STATE_FILE, JSON.stringify(current, null, 2), 'utf8')
+      persistedStateVersion = targetVersion
     })
-  await stateWriteChain
+  stateWriteChain = task
+  await task
 }
 
 /** AI-owner 标记读写：state.json 的 ai 段（entryId → {at}）。 */
