@@ -18,6 +18,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const fakeHome = mkdtempSync(join(tmpdir(), 'dsh-pending-selftest-'))
 process.env.USERPROFILE = fakeHome
 if (process.platform !== 'win32') process.env.HOME = fakeHome
+// G-obs3：loadHostDependent 在宿主闭包致命缺失时会 process.exit(1) —— 注册 exit 钩子保证
+// 无论从哪条路径退出都清理临时 HOME（旧实现只在脚本末尾 rmSync，致命退出时留下目录）。
+const cleanupFakeHome = () => {
+  try {
+    rmSync(fakeHome, { recursive: true, force: true })
+  } catch {
+    /* 已清理或不可删：不掩盖退出码 */
+  }
+}
+process.on('exit', cleanupFakeHome)
 
 const { HOST_SCOPE, hostFilled, loadHostDependent } = await installHostClosure()
 

@@ -4,13 +4,11 @@
  * 覆盖真实的预设行形态（缩进 2/4）、已有 config 块、以及"键不存在需新建 config 块"。
  * 这是「更多配置」写盘路径的核心：写坏预设 = 打崩用户的组合树，所以必须先过这里。
  */
-import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const outDir = join(root, 'lib', '.selftest')
-mkdirSync(outDir, { recursive: true })
+// G-obs3：本自测是纯内存文本往返，不需要任何写入 —— 旧实现每次 mkdir lib/.selftest 却从不读写。
 
 // 用独立产物 lib/preset-text.js（纯文本函数、零宿主依赖；index.js 会连带加载
 // @deepseek-ai/* 宿主包，仓库里的 devDependencies 不完整会直接 ERR_MODULE_NOT_FOUND）

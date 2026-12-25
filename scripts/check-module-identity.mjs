@@ -15,7 +15,8 @@
  *   B. 宿主基准 —— `DSH_MODULE_BASIS` 优先；否则**默认基准** `DSH_HOST_SCOPE`
  *      同口径（scripts/deploy-link.mjs）：`~/.dsh/profiles/web/node_modules/@deepseek-ai`；
  *      再否则本包上层含 `@deepseek-ai` 的 node_modules、NODE_PATH 各段。
- *   两者 realpath 相等 + 导出 livePresetMounts/standingMountFor 才算通过。
+ *   两者 realpath 相等 + 该实例导出可用读取口才算通过（G-obs1：0.2.1+ 为 AgentPresetRegistry/default，
+ *   旧代为 livePresetMounts+standingMountFor —— 模块级导出已在 0.3.0 移除）。
  *   任一**声明的基准**不可读即硬 FAIL（非零退出 + 一行明错）—— 不许静默按开发副本下结论。
  *
  * 已知环境事实（2026-09-13 实测，2026-09-15 修订）：
@@ -35,6 +36,7 @@
  */
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -44,7 +46,11 @@ const SPEC = '@deepseek-ai/dsh-agent-preset-registry'
  * 缺省宿主基准（旧的 `…\profiles\node_modules\@deepseek-ai` 扁平层已断链，见文件头）。
  * 与 scripts/deploy-link.mjs 的 `DSH_HOST_SCOPE` 同口径，可用 DSH_MODULE_BASIS 覆盖。
  */
-const DEFAULT_HOST_BASIS = (process.env.DSH_HOST_SCOPE ?? 'C:/Users/lily/.dsh/profiles/web/node_modules/@deepseek-ai').replace(/\\/g, '/')
+// G-obs2：默认基准从当前用户 home 推导（旧值硬编码 C:/Users/lily，换用户/换机即硬 FAIL）。
+const DEFAULT_HOST_BASIS = (
+  process.env.DSH_HOST_SCOPE ??
+  join(homedir(), '.dsh', 'profiles', 'web', 'node_modules', '@deepseek-ai')
+).replace(/\\/g, '/')
 
 const real = (p) => {
   try {
@@ -160,13 +166,21 @@ if (selfPath && hostPath) {
   )
 }
 
-// ── 附带：宿主版本是否提供 standing 读取口 ─────────────────────────────────
+// ── 附带：宿主版本提供的读取口（G-obs1：0.2.1 起模块级 livePresetMounts/standingMountFor 已移除） ──
+// 判据按宿主代际自适应（与 src/standing-rows.ts 的三段式读数同源）：
+// - 现代（0.2.1+，含 0.3.0）：模块导出 AgentPresetRegistry 类（或 default），挂载在实例的 generations 上；
+// - 旧代（<= 0.2.0）：模块导出 livePresetMounts + standingMountFor。
+// 只查「同一份模块实例」不够：还得确认这份实例至少提供其中一套读取口，否则插件用不了。
 if (selfPath) {
   try {
     const mod = await import(new URL(`file://${selfPath.replace(/\\/g, '/')}`).href)
-    const hasLive = typeof mod.livePresetMounts === 'function'
-    const hasStanding = typeof mod.standingMountFor === 'function'
-    check(hasLive && hasStanding, 'exports livePresetMounts + standingMountFor', `livePresetMounts=${hasLive} standingMountFor=${hasStanding}`)
+    const hasInstanceApi = typeof mod.AgentPresetRegistry === 'function' || typeof mod.default === 'function'
+    const hasLegacyApi = typeof mod.livePresetMounts === 'function' && typeof mod.standingMountFor === 'function'
+    check(
+      hasInstanceApi || hasLegacyApi,
+      'exports registry read API (modern: AgentPresetRegistry/default; legacy: livePresetMounts + standingMountFor)',
+      `AgentPresetRegistry=${typeof mod.AgentPresetRegistry} default=${typeof mod.default} livePresetMounts=${typeof mod.livePresetMounts} standingMountFor=${typeof mod.standingMountFor}`,
+    )
   } catch (error) {
     check(false, 'dynamic import of agent-preset-registry failed', String(error?.message ?? error))
   }

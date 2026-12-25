@@ -25,6 +25,7 @@
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -44,8 +45,10 @@ const target = join(deployRoot, 'dsh-mcp-skill-panel')
  * 与扁平层同源（realpath 均为 .pnpm/@deepseek-ai+<pkg>@0.1.5-rc.2…\node_modules\…），
  * 故以它为基准。改基准后同一基准测试 3/3 解析成功。
  */
+// G-obs2：默认基准从当前用户 home 推导（旧值硬编码 C:/Users/lily，换用户/换机即误判不可读）。
 const hostScope =
-  process.env.DSH_HOST_SCOPE ?? 'C:/Users/lily/.dsh/profiles/web/node_modules/@deepseek-ai'
+  process.env.DSH_HOST_SCOPE ??
+  join(homedir(), '.dsh', 'profiles', 'web', 'node_modules', '@deepseek-ai').replace(/\\/g, '/')
 
 if (process.argv.includes('--build')) {
   console.log('> npm run build')
