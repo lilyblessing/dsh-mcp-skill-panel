@@ -289,21 +289,8 @@ async function toggleMcp(deps: Deps, entryId: string, disabled: boolean, applyMo
     // 0.1.7：意图键 = 所属预设声明行的 Loader 行 id（不再取 tree 上的文件名）。
     const declRowId = presetDeclarationRowIdForRow(ctx, rowId)
     pendingMcp.set(entryId, { entryId, file: declRowId ?? null, rowId, disabled })
-    // 0.6.0：意图必须**同时落盘**。原实现只进内存队列，于是"记了意图但没开新会话就重启"
-    // 的用户设置会静默丢失（applyStateResidue 的 desired 兜底因此也永远无输入）。
-    // 与 preset 兜底分支（本文件 :204-245）语义对齐：desired=用户意图，
-    // lastApplied=该行 live 现值（0.1.7 无文件可读，live 即唯一事实源）。
-    if (declRowId !== undefined) {
-      try {
-        const st = await readState()
-        st.mcp ??= {}
-        st.mcp[declRowId] ??= {}
-        st.mcp[declRowId][rowId] = { desired: disabled, lastApplied: entry.disabled === true }
-        await writeState(st)
-      } catch (error) {
-        ctx.logger.warn?.(`mcp-skill-panel: persist pending intent for "${entryId}" failed: ${messageOf(error)}`)
-      }
-    }
+    // B-obs1：意图落盘统一由下方持久化段完成（一次 readState/writeState）。
+    // 此处原先先写一次、下方又写同值一次：成功 toggle 双倍落盘，且首写失败会被第二写覆盖返回语义。
   } else {
     pendingMcp.delete(entryId)
     // 0.6.0（关前补采能力表）：用户关掉一行后它就不再运行，schema 视图里随即没有它，
@@ -1133,24 +1120,33 @@ export function makeRoutes(
         }
         const toggles = Array.isArray(parsed.toggles) ? parsed.toggles : []
         if (toggles.length === 0) throw new Error('toggles array is required (non-empty)')
+        // B-obs2：先整批校验再执行。旧实现边 toggle 边校验：后项缺 entryId 时前项已提交落盘，
+        // 却抛 400 并跳过 invalidateMcp，面板读缓存 60s 内仍返回旧状态。校验失败不得有任何副作用。
+        const items = toggles.map((item) => {
+          if (!item?.entryId) throw new Error('entryId is required in every toggle item')
+          return { entryId: item.entryId, disabled: Boolean(item.disabled) }
+        })
         const applyMode = stateApplyMode(await readState())
         const results: Array<
           | Awaited<ReturnType<typeof toggleMcp>>
           | { entryId: string; ok: false; error: string }
         > = []
         let failed = 0
-        for (const item of toggles) {
-          if (!item?.entryId) throw new Error('entryId is required in every toggle item')
-          try {
-            results.push(await toggleMcp(deps, item.entryId, Boolean(item.disabled), applyMode))
-          } catch (error) {
-            // 单项失败（如行已失效）不阻断整批：其余项照常应用，失败信息随结果返回
-            failed += 1
-            results.push({ entryId: item.entryId, ok: false, error: messageOf(error) })
+        try {
+          for (const item of items) {
+            try {
+              results.push(await toggleMcp(deps, item.entryId, item.disabled, applyMode))
+            } catch (error) {
+              // 单项失败（如行已失效）不阻断整批：其余项照常应用，失败信息随结果返回
+              failed += 1
+              results.push({ entryId: item.entryId, ok: false, error: messageOf(error) })
+            }
           }
+          return { results, count: results.length, failed }
+        } finally {
+          // 无论整批成功、部分失败还是意外抛错，读缓存都必须失效（finally 覆盖所有出口）。
+          invalidateMcp()
         }
-        invalidateMcp()
-        return { results, count: results.length, failed }
       }, true),
     },
     {
