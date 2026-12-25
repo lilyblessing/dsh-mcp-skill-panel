@@ -66,6 +66,12 @@ export type StateFile = {
          *   停用 server 会连 claude 一起看不到，而这里只改装配可见性。
          */
         middleLayerHides?: 'disabled' | 'all';
+        /**
+         * 语义甲 Phase2：闲置卸载开关（面板「高级」里的开关，可运行期热切）。缺省时回退 cordis
+         * Config.idleUnload（默认 false=全量常驻）。开启后：启动仍全部连接探活，空闲超过
+         * keepAliveMs 的 server 从 mcpManager 卸载，下次 dsh_mcp_call 自动重挂。
+         */
+        idleUnload?: boolean;
     };
 };
 /** 生效时机：immediate=立即（默认，下轮生效）；next-session=记意图、新会话/重启生效。 */
@@ -86,6 +92,8 @@ export declare function stateAutoManageByRoute(state: StateFile): Record<string,
  * 全部 MCP 直连工具（静默的大范围行为变化），宁可退回较窄的 disabled 档。
  */
 export declare function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all';
+/** 闲置卸载开关：state 显式布尔优先，否则回退 cordis Config.idleUnload（缺省 false）。 */
+export declare function stateIdleUnload(state: StateFile, fallback?: boolean): boolean;
 export declare function readState(): Promise<StateFile>;
 /**
  * 严格读取：区分「文件不存在/空状态」与「读取或解析失败」（C-obs4 / A-obs3）。

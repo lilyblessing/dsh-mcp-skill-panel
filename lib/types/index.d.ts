@@ -70,7 +70,7 @@ export declare function controllerStatusForDebug(): {
 /** 0.6.3：能力表采集的逐阶段痕迹（/debug 的 inventoryTrace）。 */
 export declare function inventoryTraceForDebug(): unknown;
 export declare function ensureOpenMountsForDebug(): Promise<unknown>;
-export { readState, writeState, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget } from './state';
+export { readState, writeState, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget, stateIdleUnload } from './state';
 export { applyPendingMcp, pendingMcp, pendingMcpCount, type PendingMcpEntry } from './pending';
 export { loadDisabledTools, setToolDisabled, setToolsDisabledBulk, isToolDisabled, disabledToolsOf, resolveToolBulkTargets } from './tool-disable';
 export type { ToolBulkTargets } from './tool-disable';
@@ -145,6 +145,12 @@ export interface CatalogRuntime {
      * 为真 ⇒ 本字段必为真；挂载失败时会被强制回落（见 applyAutoManage 的 catch）。
      */
     autoManageMounted: boolean;
+    /** 语义甲 Phase2：闲置卸载当前生效开关（启动取 state/config，面板 /config 可热切）。 */
+    idleUnload: boolean;
+    /** 闲置回收阈值（ms；来自 cordis config.keepAliveMs，供 UI 文案与 /config 回显）。 */
+    keepAliveMs: number;
+    /** 运行期热切闲置卸载（只启停 reaper，不重挂中间层；catalogRuntime.idleUnload 同步更新）。 */
+    setIdleUnload: (enabled: boolean) => void;
     /**
      * 动态应用 AI 中间层配置（过滤 + 控制工具 + 回收器）。
      *

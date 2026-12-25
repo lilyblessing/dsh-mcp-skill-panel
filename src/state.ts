@@ -81,6 +81,12 @@ export type StateFile = {
      *   停用 server 会连 claude 一起看不到，而这里只改装配可见性。
      */
     middleLayerHides?: 'disabled' | 'all'
+    /**
+     * 语义甲 Phase2：闲置卸载开关（面板「高级」里的开关，可运行期热切）。缺省时回退 cordis
+     * Config.idleUnload（默认 false=全量常驻）。开启后：启动仍全部连接探活，空闲超过
+     * keepAliveMs 的 server 从 mcpManager 卸载，下次 dsh_mcp_call 自动重挂。
+     */
+    idleUnload?: boolean
   }
 }
 
@@ -122,6 +128,12 @@ export function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all' {
   const raw = state.config?.middleLayerHides
   if (raw === undefined) return 'all'
   return raw === 'all' ? 'all' : 'disabled'
+}
+
+/** 闲置卸载开关：state 显式布尔优先，否则回退 cordis Config.idleUnload（缺省 false）。 */
+export function stateIdleUnload(state: StateFile, fallback = false): boolean {
+  const raw = state.config?.idleUnload
+  return typeof raw === 'boolean' ? raw : fallback
 }
 
 let stateCache: StateFile | null = null

@@ -28,6 +28,14 @@ export const en: Record<string, string> = {
     'Counted from the assembled tool list of this session\u2019s last logged request (real value, one turn behind).',
   'ri.budgetSourceRegistry':
     'No request logged yet — falling back to the tool registry, which does not subtract server-level hiding. Treat it as an estimate.',
+  // 语义甲 Phase2 闲置卸载（高级区卡片）
+  'ri.idleUnloadLabel': 'Idle unload (Phase2)',
+  'ri.idleUnloadOn': 'On',
+  'ri.idleUnloadOff': 'Off',
+  'ri.idleUnloadEnable': 'Turn on',
+  'ri.idleUnloadDisable': 'Turn off',
+  'ri.idleUnloadHint':
+    'When on: every MCP server is still connected once at startup for an availability probe, then servers idle for more than {seconds}s are unloaded from mcpManager to free memory. The next dsh_mcp_call re-mounts on demand (first call pays cold-start latency). Off keeps all servers resident.',
   'ri.statSkills': '{n} skills',
   'ri.statSkillsVisible': '{n} model-visible',
   // mcp card
@@ -201,6 +209,14 @@ export const zh: Record<string, string> = {
   'ri.budgetHint': '部分 provider 对单次请求的工具数有上限（grok 约 350，请以实际为准）。这里统计请求内的全部工具，不只是 MCP 工具。',
   'ri.budgetSourceRequest': '取数口径：本会话上一次已落盘请求的装配后工具表（真值，有一轮延迟）。',
   'ri.budgetSourceRegistry': '尚无已落盘请求 —— 回退工具注册表估算（不扣 server 级隐藏），仅供参考。',
+  // 语义甲 Phase2 闲置卸载（高级区卡片）
+  'ri.idleUnloadLabel': '闲置卸载（Phase2）',
+  'ri.idleUnloadOn': '已开启',
+  'ri.idleUnloadOff': '已关闭',
+  'ri.idleUnloadEnable': '开启',
+  'ri.idleUnloadDisable': '关闭',
+  'ri.idleUnloadHint':
+    '开启后：启动时仍会连接全部 MCP server 做一次可用性探测（工具目录照常采集），空闲超过 {seconds} 秒的 server 会从 mcpManager 卸载以节省内存；下次 dsh_mcp_call 时按需重挂（首次调用有冷启动延迟）。关闭则全部常驻。',
   'ri.statSkills': '{n} 个技能',
   'ri.statSkillsVisible': '{n} 个模型可见',
   // mcp card

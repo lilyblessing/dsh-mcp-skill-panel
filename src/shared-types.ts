@@ -166,6 +166,10 @@ export interface McpView {
    * 与 {@link autoManageByRoute} 合看：任一模型判定 on ⇒ 本字段为 true（G2 不变量）。
    */
   autoManageMounted: boolean
+  /** 语义甲 Phase2：闲置卸载开关当前是否开启（面板高级设置的开关）。 */
+  idleUnload: boolean
+  /** 闲置卸载阈值（ms）；默认 30000。 */
+  keepAliveMs: number
   /** 中间层生效时隐藏哪些 server：'disabled'=仅手动停用的；'all'=全部 MCP。 */
   middleLayerHides: 'disabled' | 'all'
   /**

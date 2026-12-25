@@ -774,6 +774,9 @@ function createConfigRoute(
           applyMode: stateApplyMode(state),
           configAutoManage: config.autoManage ?? null,
           toolBudget: stateToolBudget(state) ?? null,
+          // 语义甲 Phase2：闲置卸载当前生效开关（含持久化/运行期一致性由运行时字段回显）。
+          idleUnload: catalogRuntime.idleUnload,
+          keepAliveMs: catalogRuntime.keepAliveMs,
         }
       },
     },
@@ -787,6 +790,8 @@ function createConfigRoute(
           applyMode?: ApplyMode
           middleLayerHides?: 'disabled' | 'all'
           toolBudget?: number | null
+          /** 语义甲 Phase2 闲置卸载开关（boolean；只启停 reaper，不重挂中间层）。 */
+          idleUnload?: boolean
         }
         const state = await readState()
         state.config ??= {}
@@ -827,6 +832,9 @@ function createConfigRoute(
         } else if (typeof parsed.toolBudget === 'number' && Number.isFinite(parsed.toolBudget) && parsed.toolBudget > 0) {
           state.config.toolBudget = Math.round(parsed.toolBudget)
         }
+        if (typeof parsed.idleUnload === 'boolean') {
+          state.config.idleUnload = parsed.idleUnload
+        }
         await writeState(state)
         // 只有中间层实际生效值变化才重挂：applyAutoManage 会 dispose/register 控制工具，
         // 触发 tools/change → 整段前缀缓存失效。改 applyMode / toolBudget 与中间层无关；
@@ -838,6 +846,10 @@ function createConfigRoute(
         if (master !== prevMaster || routeKeyOf(byRoute) !== prevRouteKey || hides !== prevHides) {
           catalogRuntime.applyAutoManage(master, byRoute, hides)
         }
+        // 闲置卸载开关：只启停 reaper（不重挂中间层、不触发 tools/change）；与 state 持久化值一致时无操作。
+        if (typeof parsed.idleUnload === 'boolean' && parsed.idleUnload !== catalogRuntime.idleUnload) {
+          catalogRuntime.setIdleUnload(parsed.idleUnload)
+        }
         // 面板视图是 60s 缓存：不失效的话用户点了「设置」要等一轮轮询才看到变化
         // （工具预算同理，与中间层无关但同批失效）。
         invalidateMcp()
@@ -846,6 +858,8 @@ function createConfigRoute(
           middleLayerHides: stateMiddleLayerHides(state),
           applyMode: stateApplyMode(state),
           toolBudget: stateToolBudget(state) ?? null,
+          idleUnload: catalogRuntime.idleUnload,
+          keepAliveMs: catalogRuntime.keepAliveMs,
         }
       },
     },

@@ -60,7 +60,7 @@ import type { McpView, SkillsView, ToolSchema } from './shared-types'
 import { createDomainCaches, getSchemasView, resolveCollectScopeKey, disposeCollectScope, type DomainCaches } from './collect'
 import { findPresetRowByServerName, type PresetMcpRow } from './preset-mcp'
 import { makeRoutes, setRowConfigApplyHook } from './routes'
-import { readState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute, STATE_DIR } from './state'
+import { readState, setStateAiOwner, clearStateAiOwner, stateAutoManageByRoute, stateIdleUnload, STATE_DIR } from './state'
 import { installRouteServices, resolveRoute, routeDecision, type RouteDecision, type RouteServices } from './model-route'
 import { syncPresetFiles } from './preset'
 import { applyPendingMcp } from './pending'
@@ -121,7 +121,7 @@ export function ensureOpenMountsForDebug(): Promise<unknown> {
   if (!debugEnsureOpenMounts) return Promise.resolve(undefined)
   return debugEnsureOpenMounts()
 }
-export { readState, writeState, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget } from './state'
+export { readState, writeState, stateAutoManageByRoute, stateMiddleLayerHides, stateToolBudget, stateIdleUnload } from './state'
 // P1 会话边界：待生效队列与边界应用入口（selftest 直接测构建产物行为）
 export { applyPendingMcp, pendingMcp, pendingMcpCount, type PendingMcpEntry } from './pending'
 // 工具级禁用作用域（selftest 回归护栏：全局 vs 项目工作区隔离）
@@ -192,6 +192,12 @@ const phase2Pending = new Map<string, Promise<void>>()
 let phase2MountCtx: Context | null = null
 /** 生命周期代次：teardown 后迟到的 mount Promise 只能自毁，不得把 disposer 塞回新代。 */
 let phase2Epoch = 0
+/**
+ * 新挂载成功回调（由 createAutoManageApplier 接到 controller.noteMounted）：给每个新挂载的
+ * server 记一次「活动时间」起点，使启动 mount-all 连上的 server 也进入闲置回收候选
+ * （Phase2 开启时：启动全部连接探活 → keepAliveMs 后集体闲置卸载）。
+ */
+let onPhase2Mounted: ((serverName: string) => void) | undefined
 
 /** 幂等挂起单个 server（Phase2 重挂与启动 reconcile 共用）。调用方负责 catch。 */
 async function phase2MountServer(serverName: string): Promise<void> {
@@ -208,6 +214,7 @@ async function phase2MountServer(serverName: string): Promise<void> {
       return
     }
     phase2Mounted.set(serverName, dispose)
+    try { onPhase2Mounted?.(serverName) } catch { /* 记账失败不影响挂载 */ }
   }).finally(() => {
     if (phase2Pending.get(serverName) === pending) phase2Pending.delete(serverName)
   })
@@ -322,6 +329,12 @@ export interface CatalogRuntime {
    * 为真 ⇒ 本字段必为真；挂载失败时会被强制回落（见 applyAutoManage 的 catch）。
    */
   autoManageMounted: boolean
+  /** 语义甲 Phase2：闲置卸载当前生效开关（启动取 state/config，面板 /config 可热切）。 */
+  idleUnload: boolean
+  /** 闲置回收阈值（ms；来自 cordis config.keepAliveMs，供 UI 文案与 /config 回显）。 */
+  keepAliveMs: number
+  /** 运行期热切闲置卸载（只启停 reaper，不重挂中间层；catalogRuntime.idleUnload 同步更新）。 */
+  setIdleUnload: (enabled: boolean) => void
   /**
    * 动态应用 AI 中间层配置（过滤 + 控制工具 + 回收器）。
    *
@@ -851,16 +864,35 @@ function createMountDriver(
  */
 function createAutoManageApplier(
   ctx: Context,
-  config: Config,
   catalogRuntime: CatalogRuntime,
   control: McpControlCtx,
   controller: McpCallController,
   gatewayState: GatewayStateType,
   gateFor: (agent: Agent | undefined) => AssemblyGate,
   buildVisibility: () => ReadonlyMap<string, boolean>,
-): { apply: CatalogRuntime['applyAutoManage']; dispose: () => void } {
+): { apply: CatalogRuntime['applyAutoManage']; dispose: () => void; setIdleUnload: CatalogRuntime['setIdleUnload'] } {
   let autoDisposers: Array<() => void> = []
+  /** 闲置回收器的停止函数（仅在 autoManageMounted && catalogRuntime.idleUnload 时存在）。 */
+  let stopReaper: (() => void) | undefined
+  const noteMounted = (serverName: string): void => controller.noteMounted(serverName)
+  // 每次真正 register 成功都会给 server 记空闲计时起点（启动探活也由此进入回收候选）。
+  onPhase2Mounted = noteMounted
+  const stopReaperIfAny = (): void => {
+    if (!stopReaper) return
+    const stop = stopReaper
+    stopReaper = undefined
+    stop()
+  }
+  /** 按当下 (mounted && idleUnload) 同步回收器生命周期：只启停 reaper，不扰动其他中间层 disposer。 */
+  const syncReaper = (): void => {
+    if (catalogRuntime.autoManageMounted && catalogRuntime.idleUnload) {
+      if (!stopReaper) stopReaper = controller.startIdleReaper()
+      return
+    }
+    stopReaperIfAny()
+  }
   const apply: CatalogRuntime['applyAutoManage'] = (on, byRoute, hides) => {
+    stopReaperIfAny()
     for (const d of autoDisposers) d()
     autoDisposers = []
     disposeGatewayStateSync(ctx, gatewayState)
@@ -901,11 +933,6 @@ function createAutoManageApplier(
       } catch {
         ctx.logger.warn?.('mcp-skill-panel: 注入 mcpManager 失败，语义甲挂载跳过（需部署 mcp-manager）')
       }
-      // 语义甲 Phase2（opt-in 闲置卸载）：仅 idleUnload=true 启动回收器；默认关=常驻（Phase1 行为不变）。
-      if (config.idleUnload) {
-        const offReaper = controller.startIdleReaper()
-        disposers.push(() => offReaper())
-      }
     } catch (error) {
       for (const d of disposers) d()
       catalogRuntime.autoManage = false
@@ -919,6 +946,9 @@ function createAutoManageApplier(
     }
     autoDisposers = disposers
     catalogRuntime.autoManageMounted = true
+    // 语义甲 Phase2（opt-in 闲置卸载）：中间层挂载成功后按 idleUnload 开关启动回收器；
+    // 默认关 = 常驻（Phase1 行为不变）。之后 /config 热切由 setIdleUnload → syncReaper 处理。
+    syncReaper()
     // P5：open 行网关挂载（fire-and-forget；失败记 lastCheck + errors，不抛）。
     // 必须在 needed 分支尾部：preset 关态行靠它拉起（BLOCK-1 第 6 项）。
     void ensureOpenMounts({ ctx, control, state: gatewayState }).catch((error: unknown) => {
@@ -927,7 +957,15 @@ function createAutoManageApplier(
   }
   return {
     apply,
-    dispose: () => { for (const d of autoDisposers) d() },
+    dispose: () => {
+      stopReaperIfAny()
+      if (onPhase2Mounted === noteMounted) onPhase2Mounted = undefined
+      for (const d of autoDisposers) d()
+    },
+    setIdleUnload: (enabled) => {
+      catalogRuntime.idleUnload = enabled
+      syncReaper()
+    },
   }
 }
 
@@ -1001,6 +1039,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     autoManageByRoute: {},
     middleLayerHides: 'all',
     autoManageMounted: false,
+    idleUnload: config.idleUnload === true,
+    keepAliveMs: config.keepAliveMs ?? 30_000,
+    setIdleUnload: () => {},
     runtimeStatus: () => ({}),
     applyAutoManage: () => {},
     // 初始值由下方 installRouteServices / decisionFor 赋值（服务 holder 建立后）
@@ -1170,8 +1211,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   debugControllerStatus = debugController
   const debugMounts = () => ensureOpenMounts({ ctx, control, state: gatewayState })
   debugEnsureOpenMounts = debugMounts
-  const autoManage = createAutoManageApplier(ctx, config, catalogRuntime, control, controller, gatewayState, gateFor, buildVisibility)
+  const autoManage = createAutoManageApplier(ctx, catalogRuntime, control, controller, gatewayState, gateFor, buildVisibility)
   catalogRuntime.applyAutoManage = autoManage.apply
+  catalogRuntime.setIdleUnload = autoManage.setIdleUnload
   // 插件卸载兜底：释放当前挂载的中间层（effect disposer 手动调用后 fiber 卸载不再重复）。
   // D-obs2：同时复位诊断单例与热应用钩子（按身份比较，旧代卸载不误清新代刚赋的值），
   // 否则 HMR 后 /debug 仍读到旧代网关态/控制器并阻留整棵旧 ctx。
@@ -1197,6 +1239,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     const master = true
     const byRoute = stateAutoManageByRoute(state)
     const hides = 'all' as const
+    // 闲置卸载开关：state.json 的面板选择优先，缺省回退 cordis Config.idleUnload（默认 false）。
+    // 必须在 appliedKey 早退之前应用 —— 中间层三元组没变时它也要生效。
+    catalogRuntime.setIdleUnload(stateIdleUnload(state, config.idleUnload === true))
     const key = JSON.stringify([master, byRoute, hides])
     if (key === appliedKey) return
     appliedKey = key

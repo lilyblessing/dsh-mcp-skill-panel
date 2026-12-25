@@ -642,6 +642,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
               <span className="ri-advChev" aria-hidden="true">⌄</span>
             </summary>
             <div className="ri-advBody">
+              <IdleUnloadCard state={mv} t={t} loadMcp={loadMcp} />
               <BudgetCard state={mv} t={t} loadMcp={loadMcp} />
               <RouteOverridesCard state={mv} t={t} loadMcp={loadMcp} session={currentSession} />
             </div>
@@ -975,6 +976,59 @@ async function panelPost<T extends { ok: boolean; error?: string }>(path: string
   const parsed = (await res.json()) as T
   if (!parsed.ok) throw new Error(parsed.error ?? `${path} failed`)
   return parsed
+}
+
+/**
+ * 语义甲 Phase2「闲置卸载」开关卡（高级区）。开关写 state.config.idleUnload（持久化），
+ * 运行期经 /config 热启停 reaper（不重挂中间层）；开启后启动仍全量连接探活，空闲超过
+ * keepAliveMs 的 server 被卸载，下次 dsh_mcp_call 按需重挂。
+ */
+function IdleUnloadCard(props: { state: McpView; t: Props['t']; loadMcp: () => void }): React.ReactElement {
+  const { state, t, loadMcp } = props
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const on = state.idleUnload === true
+  const seconds = Math.max(1, Math.round((state.keepAliveMs ?? 30_000) / 1000))
+  const toggle = useCallback(async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      await panelPost('/api/mcp-skill-panel/config', { idleUnload: !on })
+      loadMcp()
+    } catch (error) {
+      setErr(messageOf(error))
+    } finally {
+      setBusy(false)
+    }
+  }, [on, loadMcp])
+  return (
+    <div style={C.card}>
+      <div style={C.cardTop}>
+        <h3 style={C.cardTitle}>
+          {t('ri.idleUnloadLabel')}
+          <Badge
+            color={on ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-tertiary)'}
+            bg={on ? 'var(--dsw-alias-state-success-tertiary)' : 'var(--dsw-alias-fill-l2, var(--dsw-alias-bg-layer-2))'}
+          >
+            {on ? t('ri.idleUnloadOn') : t('ri.idleUnloadOff')}
+          </Badge>
+        </h3>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label={t('ri.idleUnloadLabel')}
+          style={C.smallBtn(busy)}
+          disabled={busy}
+          onClick={() => void toggle()}
+        >
+          {on ? t('ri.idleUnloadDisable') : t('ri.idleUnloadEnable')}
+        </button>
+      </div>
+      <p style={C.cardDesc}>{t('ri.idleUnloadHint', { seconds })}</p>
+      {err && <div style={C.error}>{err}</div>}
+    </div>
+  )
 }
 
 /**

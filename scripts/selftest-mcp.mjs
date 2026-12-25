@@ -1679,6 +1679,14 @@ check('stateMiddleLayerHides：缺省 all（0.6.x 新默认），显式 disabled
   assert.equal(index.stateMiddleLayerHides({ config: { middleLayerHides: 'nonsense' } }), 'disabled')
 })
 
+check('stateIdleUnload：显式布尔优先，缺省回退 cordis Config 默认（闲置卸载开关）', () => {
+  assert.equal(index.stateIdleUnload({}), false)
+  assert.equal(index.stateIdleUnload({}, true), true)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: true } }, false), true)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: false } }, true), false)
+  assert.equal(index.stateIdleUnload({ config: { idleUnload: 'yes' } }, true), true, '非布尔值忽略并回退 fallback')
+})
+
 check('stateAutoManageByRoute：非布尔值与空键一律丢弃，缺省空表', () => {
   assert.deepEqual(index.stateAutoManageByRoute({}), {})
   assert.deepEqual(index.stateAutoManageByRoute({ config: {} }), {})

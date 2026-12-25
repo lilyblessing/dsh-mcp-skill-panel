@@ -694,6 +694,8 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
     // 不动（index.ts 的 catch），只透出运行期会让覆盖卡一行都不显示 → 用户看不到也删不掉。
     autoManageByRoutePersisted: stateAutoManageByRoute(state ?? {}),
     autoManageMounted: deps.catalogRuntime.autoManageMounted,
+    idleUnload: deps.catalogRuntime.idleUnload === true,
+    keepAliveMs: deps.catalogRuntime.keepAliveMs,
     middleLayerHides: deps.catalogRuntime.middleLayerHides,
     // 面板**会话**的判定（顶部徽标：「跟随当前会话 / 面板绑定会话：开启 · grok/grok-4.6」）。
     // agent 缺省/服务缺失 → source='no-route'，此时 on 回退总开关（保守维持旧行为）。

@@ -177,6 +177,12 @@ export interface McpCallController {
     gateway(serverName: string, toolName: string, args: unknown, agent: Agent | undefined, signal: AbortSignal, explicitTimeoutMs?: number, origin?: GatewayCallOpts['origin']): Promise<string>;
     /** 启动空闲回收器；返回 disposer。 */
     startIdleReaper(): () => void;
+    /**
+     * 语义甲 Phase2：给一个刚挂载完成的 server 记空闲计时起点（lastUsed=now）。
+     * 启动 mount-all 也会对每个成功挂载的 server 调用 → 开启 idleUnload 时「启动全部连接探活、
+     * keepAliveMs 后集体闲置卸载」；未被调用过的 server 由此也进入回收候选。
+     */
+    noteMounted(serverName: string): void;
     /** 诊断视图：AI 启用的 server 及其引用计数。 */
     status(): Array<{
         server: string;
