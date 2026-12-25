@@ -15,7 +15,7 @@ import { serverOfMcp } from './catalog'
 import type { McpCallController } from './mcpcall'
 import type { CatalogRuntime } from './index'
 import { agentRoots, messageOf } from './util'
-import { readState, stateAutoManageByRoute, stateToolBudget } from './state'
+import { readStateStatus, stateAutoManageByRoute, stateToolBudget } from './state'
 import { pendingMcp } from './pending'
 import { listPresetMcpRows, presetDeclarationRowIdForRow } from './preset-mcp'
 import { gatewayServerOfEntryId } from './gateway'
@@ -454,7 +454,10 @@ async function collectMcp(deps: Deps, sessionId: string | undefined): Promise<Mc
   const mcp: McpRow[] = []
   // P1 会话边界：读一次 state.json 的 desired 意图（延迟生效模式下与 live disabled 不同，
   // 驱动 UI「待生效」徽标）。readState 有内存缓存，成本忽略。
-  const state = await readState().catch(() => undefined)
+  // C-obs4：state.json 损坏不再静默成空状态 —— 透出 errors，面板不再把「读坏了」显示成「无意图」。
+  const stateRead = await readStateStatus()
+  const state = stateRead.ok ? stateRead.state : undefined
+  if (!stateRead.ok) errors.push(`state.json: ${stateRead.error ?? 'unreadable'}`)
   const runtimeByName = deps.catalogRuntime.runtimeStatus?.() ?? {}
   try {
     for (const entry of ctx.loader.entries()) {

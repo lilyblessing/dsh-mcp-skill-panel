@@ -87,6 +87,16 @@ export declare function stateAutoManageByRoute(state: StateFile): Record<string,
  */
 export declare function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all';
 export declare function readState(): Promise<StateFile>;
+/**
+ * 严格读取：区分「文件不存在/空状态」与「读取或解析失败」（C-obs4 / A-obs3）。
+ * readState 保持旧契约（失败回 {}），本函数把失败原因透出给需要 fail-closed 的调用方
+ * （网关读关意图、collect 的 errors 列表）。
+ */
+export declare function readStateStatus(): Promise<{
+    ok: boolean;
+    state: StateFile;
+    error?: string;
+}>;
 export declare function writeState(state: StateFile): Promise<void>;
 /** AI-owner 标记读写：state.json 的 ai 段（entryId → {at}）。 */
 export declare function setStateAiOwner(entryId: string, at: number): Promise<void>;

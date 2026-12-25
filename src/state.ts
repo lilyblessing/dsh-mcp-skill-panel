@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readFile, rename, mkdir } from 'node:fs/promises'
 import { writeFileAtomic } from './atomic-write'
+import { messageOf } from './util'
 
 const LEGACY_STATE_DIR = join(homedir(), '.dsh', 'dsh-runtime-inventory')
 export const STATE_DIR = join(homedir(), '.dsh', 'dsh-mcp-skill-panel')
@@ -124,34 +125,61 @@ export function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all' {
 }
 
 let stateCache: StateFile | null = null
+/** 最近一次 state.json 读取/解析失败的原因（null=最近一次读取正常）；供严格读者区分「无数据」与「读坏了」。 */
+let stateReadError: string | null = null
 /** 状态版本：每次 writeState 调用 +1；只有写盘成功后才推进 persistedStateVersion。 */
 let stateVersion = 0
 let persistedStateVersion = 0
 let stateWriteChain: Promise<void> = Promise.resolve()
 
+function parseStateJson(text: string): StateFile {
+  const parsed = JSON.parse(text) as unknown
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('state.json top-level is not an object')
+  return parsed as StateFile
+}
+
 export async function readState(): Promise<StateFile> {
   if (stateCache) return stateCache
   let parsed: StateFile
   try {
-    parsed = JSON.parse(await readFile(STATE_FILE, 'utf8')) as StateFile
-  } catch {
-    // 0.2.0 改名迁移：旧状态目录（dsh-runtime-inventory）有数据则搬过来
-    try {
-      const legacy = join(LEGACY_STATE_DIR, 'state.json')
-      const text = await readFile(legacy, 'utf8')
-      await mkdir(STATE_DIR, { recursive: true })
-      await rename(legacy, STATE_FILE)
-      parsed = JSON.parse(text) as StateFile
-    } catch {
+    parsed = parseStateJson(await readFile(STATE_FILE, 'utf8'))
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code
+    if (code !== 'ENOENT') {
+      // C-obs4：损坏/不可读不再静默当作空状态 —— 记录原因，readStateStatus 的调用方据此报错。
+      stateReadError = messageOf(error)
       parsed = {}
+    } else {
+      // 0.2.0 改名迁移：旧状态目录（dsh-runtime-inventory）有数据则搬过来
+      try {
+        const legacy = join(LEGACY_STATE_DIR, 'state.json')
+        const text = await readFile(legacy, 'utf8')
+        await mkdir(STATE_DIR, { recursive: true })
+        await rename(legacy, STATE_FILE)
+        parsed = parseStateJson(text)
+      } catch (legacyError) {
+        if ((legacyError as { code?: string } | undefined)?.code !== 'ENOENT') stateReadError = messageOf(legacyError)
+        parsed = {}
+      }
     }
   }
   stateCache = parsed
   return parsed
 }
 
+/**
+ * 严格读取：区分「文件不存在/空状态」与「读取或解析失败」（C-obs4 / A-obs3）。
+ * readState 保持旧契约（失败回 {}），本函数把失败原因透出给需要 fail-closed 的调用方
+ * （网关读关意图、collect 的 errors 列表）。
+ */
+export async function readStateStatus(): Promise<{ ok: boolean; state: StateFile; error?: string }> {
+  const state = await readState()
+  return stateReadError === null ? { ok: true, state } : { ok: false, state, error: stateReadError }
+}
+
 export async function writeState(state: StateFile): Promise<void> {
   stateCache = state
+  stateReadError = null
   stateVersion += 1
   const myVersion = stateVersion
   // 串行队列 + 合并：前一笔在飞期间多次 writeState 时，队首任务写的是最新 stateCache，

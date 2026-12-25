@@ -1223,6 +1223,42 @@ await checkAsync('ensureOpenMounts：关意图即拆+同轮不重建（WARN-3/BL
   assert.equal(state.syncing, false)
 })
 
+await checkAsync('ensureOpenMounts：意图读取失败 fail-closed —— 不拆不挂，不回退挂载真值表（A-obs3）', async () => {
+  const created = []
+  const removed = []
+  const fakeLoader = {
+    entries: () => [],
+    create: async (row) => { created.push(row.id); return { id: row.id } },
+    remove: async (entryId) => { removed.push(entryId); return undefined },
+  }
+  const rows = [
+    { serverName: 'exa', rowId: 'mcp-exa', presetRowId: 'preset-standard-mcp', disabled: false, config: { serverName: 'exa', transport: 'stdio', command: 'x' } },
+  ]
+  const fakeCtx = { loader: fakeLoader, logger: {}, agents: { roots: () => [], list: () => [] }, agentPresets: { composedPreset: () => 'p' } }
+  const { ensureOpenMounts: ensure, createGatewayState: mkState } = index
+  const state = mkState()
+  state.mounts.set('exa', 1)
+  state.entryIds.set('exa', 'gw-mcp-exa')
+  const out = await ensure(
+    {
+      ctx: fakeCtx,
+      control: {},
+      state,
+      listRows: async () => ({ rows, presetRowId: 'preset-standard-mcp' }),
+      readIntents: async () => { throw new Error('state.json corrupted') },
+    },
+    'p',
+  )
+  assert.deepEqual(created, [], '意图不可读时不得挂载（否则会重新拉起用户关闭的 server）')
+  assert.deepEqual(removed, [], '意图不可读时也不得拆行')
+  assert.deepEqual(out.mounted, [])
+  assert.equal(out.skipped.length, 0, '未进入挂载真值表（不把不可读当无意图）')
+  assert.equal(state.lastCheck?.ok, false)
+  assert.ok(String(state.lastCheck?.detail).includes('readIntents failed'))
+  assert.equal(state.syncing, false)
+  assert.equal(state.mounts.has('exa'), true, '账本未被改动，下轮可重试')
+})
+
 await checkAsync('gatewayCall：loader行走callViaLoaderEntry分支（B1，不再miss）', async () => {
   // loader 有行 + preset 无行：旧 gatewayCall 会 throw 未知 server；B1 后走 loader 分支成功
   const tools = gatewayToolsOk('via-loader')

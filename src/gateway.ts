@@ -207,14 +207,17 @@ export async function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Pr
     const { listPresetMcpRows } = await import('./preset-mcp')
     const { isMcpEntry, serverNameOf } = await import('./mcp-entry')
     const { MCP_CLIENT_NAME } = await import('./mcp-convert')
-    const { readState } = await import('./state')
+    const { readStateStatus } = await import('./state')
     const listRows = deps.listRows ?? (async (c: Context, pid2: string) => listPresetMcpRows(c, pid2))
     const readIntents =
       deps.readIntents ??
       (async () => {
-        const stateFile = await readState().catch(() => undefined)
+        // A-obs3：区分「读不到/读坏了」与「没有意图」。损坏若当空意图，desired=true 的
+        // 关闭意图行会被当无意图跳过闸门 → decideMount 可能重新挂上用户刚关的 server。
+        const read = await readStateStatus()
+        if (!read.ok) throw new Error(read.error ?? 'state.json unreadable')
         // 0.1.7：意图键 = 预设声明行的 Loader 行 id（不再是预设文件路径）
-        return (presetRowIdRef.current ? stateFile?.mcp?.[presetRowIdRef.current] : undefined) ?? {}
+        return (presetRowIdRef.current ? read.state?.mcp?.[presetRowIdRef.current] : undefined) ?? {}
       })
     let rows: GatewayPresetRow[] = []
     const presetRowIdRef: { current: string } = { current: '' }
@@ -257,8 +260,11 @@ export async function ensureOpenMounts(deps: GatewayDeps, presetId?: string): Pr
         state.mounts.delete(serverName)
         out.unmounted.push(serverName)
       }
-    } catch {
-      /* 意图读不到 → 跳过拆行，只走挂载真值表 */
+    } catch (error) {
+      // A-obs3（fail-closed）：意图不可读时整轮放弃 —— 既不拆行也不进入挂载真值表。
+      // 旧实现 catch 后带着空 intents 继续挂载，会把用户关闭（desired=true）的行重新拉起。
+      state.lastCheck = { at: Date.now(), ok: false, detail: `readIntents failed: ${messageOf(error)}` }
+      return out
     }
     // loader 同 serverName 行集合（B3 让路判据；只读一次）。
     // 注意：上面「关意图即拆」已把 desired=true 的网关行 remove 掉，所以这里
