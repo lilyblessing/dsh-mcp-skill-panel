@@ -7,18 +7,10 @@
  * 放行它会让模型加载出不经过 restrict 的工具（agent 自身作用域不受 deny），破坏零声明面。
  * 旧的装配过滤 / SDK 段遮蔽 / definitions 遮蔽 / 直调守卫（installMcpVisibilityFilter）已随语义甲移除。
  */
+import { serverOfMcp } from './catalog'
 import { CONTROL_TOOL_NAMES } from './mcpcall'
 
 const MCP_TOOL_PREFIX = 'mcp__'
-
-/** 从完整 tool name 解析 server 段（与 catalog.serverOfMcp 一致，零依赖）。 */
-function serverOfMcp(name: string): string | null {
-  if (!name.startsWith(MCP_TOOL_PREFIX)) return null
-  const rest = name.slice(MCP_TOOL_PREFIX.length)
-  const at = rest.indexOf('__')
-  if (at < 0) return null
-  return rest.slice(0, at)
-}
 
 /** mcp__ 工具按 server 可见性的隐藏判定（畸形名保守返回 false）。 */
 function hiddenByServerVisibility(name: string, visibility: ReadonlyMap<string, boolean>): boolean {
