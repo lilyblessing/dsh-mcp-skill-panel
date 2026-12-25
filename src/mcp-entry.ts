@@ -6,6 +6,7 @@
  * 纯逻辑、零依赖（仅类型），可被 selftest 覆盖。
  */
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
+import { MCP_CLIENT_NAME } from './mcp-convert'
 
 /** dsh-mcp-client 行的 config 形状（只取本插件关心的字段）。 */
 export interface McpEntryConfig {
@@ -19,7 +20,7 @@ export function isMcpEntry(entry: Entry): boolean {
   if (entry.options.group) return false
   const cfg = entry.options.config
   return (
-    entry.options.name === '@deepseek-ai/dsh-mcp-client' ||
+    entry.options.name === MCP_CLIENT_NAME ||
     (cfg !== null && typeof cfg === 'object' && 'serverName' in (cfg as object))
   )
 }

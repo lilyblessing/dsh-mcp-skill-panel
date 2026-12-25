@@ -24,7 +24,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
-import { normalizeTransportToken, type McpServerConfig } from './mcp-convert'
+import { MCP_CLIENT_NAME, normalizeTransportToken, resolveEnvRefs, type McpServerConfig } from './mcp-convert'
 
 /** preset 文件文本解析出的单行 MCP 配置（key = 短 rowId，如 mcp-filesystem）。
  *
@@ -185,16 +185,9 @@ function evalJsScalar(value: string): string | undefined {
 function processScalar(raw: string): string {
   const evaluated = evalJsScalar(raw)
   if (evaluated !== undefined) return evaluated
-  return resolveEnvRefsInText(unquoteYamlScalar(raw))
+  return resolveEnvRefs(unquoteYamlScalar(raw))
 }
 
-/** 文本内 `${VAR}` → process.env 求值；缺失保留占位符（与 resolveServersEnv 同语义）。 */
-function resolveEnvRefsInText(value: string): string {
-  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
-    const env = (process.env as Record<string, string | undefined>)[name]
-    return env !== undefined ? env : `\${${name}}`
-  })
-}
 
 /**
  * 块内 YAML 字符串列表抓取（args 形态）：
@@ -695,7 +688,7 @@ export async function listPresetMcpRows(
   const presetRowId = presetDeclarationRowId(ctx, presetId) ?? ''
   const rows: PresetMcpRow[] = []
   for (const r of found.rows ?? []) {
-    if (String(r?.moduleName ?? '') !== '@deepseek-ai/dsh-mcp-client') continue
+    if (String(r?.moduleName ?? '') !== MCP_CLIENT_NAME) continue
     const entryId = inventoryEntryId(r)
     if (!entryId) continue
     const rowId = rowIdOf(entryId)
@@ -721,7 +714,7 @@ export async function findPresetRowByEntryId(
     // entryId 形态容错：0.1.7 起 inventory 给相对 id（mcp-filesystem），而旧 state/pending
     // 可能仍存绝对 id（<owner id>:mcp-filesystem）—— 两种都能命中。
     const hit = (c.rows ?? []).find((r) => {
-      if (String(r?.moduleName ?? '') !== '@deepseek-ai/dsh-mcp-client') return false
+      if (String(r?.moduleName ?? '') !== MCP_CLIENT_NAME) return false
       const inv = inventoryEntryId(r)
       return inv.length > 0 && (inv === entryId || entryId.endsWith(`:${inv}`))
     })
