@@ -446,13 +446,6 @@ function formatK(n: number): string {
   return n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') : String(n)
 }
 
-// P1 批量合并：MCP toggle 合并窗口（issue #1 建议 300~500ms，取 400ms）。
-// 窗口内多次点击只在 flush 时发一次 toggleBatch → 服务端单次 invalidateMcp →
-// N 次 toggle 收敛为 1 次 tools/change（1 次 Prompt Cache miss）。
-const MCP_BATCH_DEBOUNCE_MS = 400
-// P0 提示：大包阈值（工具 >50 或 token ~>10k 红字高亮，issue #1 P0）。
-const CACHE_WARN_MAX_TOOLS = 50
-const CACHE_WARN_MAX_TOKENS = 10_000
 // P0 警示条自动消失时长（ms）。
 const CACHE_WARN_AUTO_DISMISS_MS = 12_000
 
@@ -591,9 +584,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       .catch(() => { /* 默认 immediate，静默回退 */ })
   }, [])
 
-  // 派生：是否有任意 MCP 行处于 pending 状态
-  const hasPending = Boolean(mcp?.mcp?.some((r) => r.pending))
-
   // 进程级 token：所有 POST 前取一次并缓存（服务端随机令牌，阻断跨源/DNS-rebinding
   // 对本地控制端点的盲写）。tokenPromise 缓存 Promise，无需重复请求。
   const tokenPromise = React.useRef<Promise<string | null> | null>(null)
@@ -634,115 +624,13 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
     [t, loadMcp, loadSkills, ensureToken, currentSession],
   )
 
-  // P1 批量合并：MCP toggle 先入队，400ms 去抖窗口合并为一次 toggleBatch。
-  // 队列按 entryId 去重（同窗口内同行连点取最后一次意图）；窗口内跨行点击合并，
-  // 服务端单次 invalidateMcp → N 次 toggle 收敛为 1 次 Prompt Cache miss。
-  const mcpBatch = React.useRef<Map<string, { entryId: string; rowId: string; disabled: boolean }>>(new Map())
-  const mcpBatchTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const flushMcpBatch = useCallback(async () => {
-    if (mcpBatchTimer.current) {
-      clearTimeout(mcpBatchTimer.current)
-      mcpBatchTimer.current = null
-    }
-    const items = Array.from(mcpBatch.current.values())
-    mcpBatch.current.clear()
-    if (items.length === 0) return
-    const keys = items.map((it) => `mcp:${it.rowId}`)
-    setBusy((prev) => {
-      const next = { ...prev }
-      for (const k of keys) next[k] = true
-      return next
-    })
-    setError(null)
-    const token = await ensureToken()
-    const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers['x-panel-token'] = token
-    try {
-      const res = await fetch('/api/mcp-skill-panel/mcp/toggleBatch', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ toggles: items.map(({ entryId, disabled }) => ({ entryId, disabled })) }),
-      })
-      const body = (await res.json()) as {
-        ok: boolean
-        error?: string
-        failed?: number
-        results?: Array<{ ok?: boolean; error?: string }>
-      }
-      if (!body.ok) throw new Error(body.error ?? 'batch toggle failed')
-      if (body.failed && body.failed > 0) {
-        const firstErr = body.results?.find((r) => r.ok === false)?.error
-        setError(t('ri.toggleError', { error: `batch: ${body.failed} failed${firstErr ? ` — ${firstErr}` : ''}` }))
-      }
-      loadMcp()
-    } catch (err) {
-      setError(t('ri.toggleError', { error: err instanceof Error ? err.message : String(err) }))
-      loadMcp()
-      loadSkills()
-    } finally {
-      setBusy((prev) => {
-        const next = { ...prev }
-        for (const k of keys) next[k] = false
-        return next
-      })
-    }
-  }, [t, loadMcp, loadSkills, ensureToken])
-
-  const toggleMcp = useCallback(
-    (row: McpRow) => {
-      // 生效时机感知：immediate 模式弹缓存失效警示，next-session 弹轻度提示
-      if (applyMode === 'immediate') {
-        showWarn(t('ri.cacheWarn'), row.tools > CACHE_WARN_MAX_TOOLS || row.tokens > CACHE_WARN_MAX_TOKENS)
-      } else {
-        showWarn(t('ri.applyDeferredHint'), false)
-      }
-      // 入队 + 重置去抖窗口（后续点击顺延到 400ms 后统一 flush）。
-      // 有效状态取「待生效意图」（next-session 有 pending 时按钮翻转的是意图而非 live），
-      // 让用户能通过 UI 逆向撤销待生效意图（TC8 修复）。
-      const effDisabled = applyMode === 'next-session' && row.pending ? (row.desired ?? row.disabled) : row.disabled
-      mcpBatch.current.set(row.entryId, { entryId: row.entryId, rowId: row.rowId, disabled: !effDisabled })
-      if (mcpBatchTimer.current) clearTimeout(mcpBatchTimer.current)
-      mcpBatchTimer.current = setTimeout(() => void flushMcpBatch(), MCP_BATCH_DEBOUNCE_MS)
-    },
-    [showWarn, flushMcpBatch, applyMode, t],
-  )
-
-  // 卸载清理：丢弃未 flush 的批量 toggle（否则 400ms 窗口内关面板会丢操作）并清提示定时器。
-  // 必须置于 flushMcpBatch 定义之后注册 effect，避免渲染期 TDZ 引用未初始化的 const。
+  // 卸载清理：只清提示定时器。依赖沿用原批量清理 effect 的重建时机，保持警示条自动消失时点不变。
   useEffect(
     () => () => {
       if (warnTimer.current) clearTimeout(warnTimer.current)
-      void flushMcpBatch()
     },
-    [flushMcpBatch],
+    [t, loadMcp, loadSkills, ensureToken],
   )
-
-  const toggleAutoManage = async () => {
-    const next = !(mcp?.autoManage ?? false)
-    // P0：autoManage 开关会瞬变 tools 注入量（如 96→40），同样提示缓存失效
-    showWarn(t('ri.cacheWarn'), false)
-    setBusy((prev) => ({ ...prev, autoManage: true }))
-    setError(null)
-    const token = await ensureToken()
-    const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers['x-panel-token'] = token
-    fetch('/api/mcp-skill-panel/config', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ autoManage: next }),
-    })
-      .then((res) => res.json() as Promise<{ ok: boolean; autoManage?: boolean; error?: string }>)
-      .then((body) => {
-        if (!body.ok) throw new Error(body.error ?? 'config update failed')
-        setMcp((prev) => (prev ? { ...prev, autoManage: Boolean(body.autoManage) } : prev))
-        loadMcp()
-      })
-      .catch((err: unknown) => {
-        setError(t('ri.toggleError', { error: err instanceof Error ? err.message : String(err) }))
-      })
-      .finally(() => setBusy((prev) => ({ ...prev, autoManage: false })))
-  }
 
   const toggleSkill = (row: SkillRow) => {
     // P0：Skill 目录消息位于前缀首部，中途开关同样使该位置起全量 miss
@@ -768,33 +656,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       },
     )
   }
-
-  // P2-9：useCallback 稳定引用，避免 McpPanel 每次渲染重建（状态徽标查表）
-  const mcpStatus = useCallback(
-    (row: McpRow): { label: string; color: string; bg: string; title?: string } => {
-      // 0.6.0 诚实上报：启用+在跑但零注册（子进程起不来/空转）单独一档，
-      // 不复用 statusIdle 的"No tools"，也不会再被目录快照伪装成 active。
-      if (row.unregistered) {
-        return {
-          label: t('ri.statusUnregistered'),
-          color: 'var(--dsw-alias-state-error-primary)',
-          bg: 'var(--dsw-alias-state-error-secondary)',
-          title: t('ri.statusUnregisteredHint'),
-        }
-      }
-      switch (row.status) {
-        case 'active':
-          return { label: t('ri.statusActive'), color: 'var(--dsw-alias-state-success-primary)', bg: 'var(--dsw-alias-state-success-tertiary)' }
-        case 'disabled':
-          return { label: t('ri.statusDisabled'), color: 'var(--dsw-alias-label-tertiary)', bg: 'var(--dsw-alias-fill-l2, var(--dsw-alias-bg-layer-2))' }
-        case 'idle':
-          return { label: t('ri.statusIdle'), color: 'var(--dsw-alias-state-warn-primary)', bg: 'var(--dsw-alias-state-warn-tertiary)' }
-        default:
-          return { label: t('ri.statusFailed'), color: 'var(--dsw-alias-state-error-primary)', bg: 'var(--dsw-alias-state-error-secondary)' }
-      }
-    },
-    [t],
-  )
 
   const view = tab === 'mcp' ? mcp : skills
 
@@ -829,7 +690,6 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
             type="button"
             className="ri-btn"
             onClick={() => {
-              void flushMcpBatch()
               if (tab === 'mcp') loadMcp()
               else loadSkills()
             }}
@@ -877,7 +737,7 @@ export function RuntimeInventorySection(props: Props): React.ReactElement {
       {mv && (
         <>
           <RuntimeOverview state={mv} t={t} />
-          <McpPanel state={mv} t={t} busy={busy} onToggle={toggleMcp} statusOf={mcpStatus} applyMode={applyMode} loadMcp={loadMcp} session={currentSession} />
+          <McpPanel state={mv} t={t} applyMode={applyMode} loadMcp={loadMcp} session={currentSession} />
           <details className="ri-advanced">
             <summary>
               <span className="ri-advGlyph" aria-hidden="true">⚙</span>
@@ -914,96 +774,6 @@ function Badge(props: { color: string; bg: string; children: React.ReactNode; ti
   return <span style={C.badge(props.color, props.bg)} title={props.title}>{props.children}</span>
 }
 
-function AutoManageCard(props: {
-  on: boolean
-  hides: 'disabled' | 'all'
-  mounted: boolean
-  busy: boolean
-  t: Props['t']
-  onToggle: () => void
-  loadMcp: () => void
-}): React.ReactElement {
-  const { on, hides, mounted, busy, t, onToggle, loadMcp } = props
-  const [hidesBusy, setHidesBusy] = useState(false)
-  const [hidesErr, setHidesErr] = useState<string | null>(null)
-  const setHides = useCallback(
-    async (next: 'disabled' | 'all') => {
-      if (next === hides) return
-      setHidesBusy(true)
-      setHidesErr(null)
-      try {
-        await panelPost('/api/mcp-skill-panel/config', { middleLayerHides: next })
-        loadMcp()
-      } catch (error) {
-        setHidesErr(error instanceof Error ? error.message : String(error))
-      } finally {
-        setHidesBusy(false)
-      }
-    },
-    [hides, loadMcp],
-  )
-  // 隐藏范围只在中间层**实际挂载**时才有意义，而挂载条件是「总开关开 或 覆盖表有 true 项」
-  // —— 所以判据用 mounted（运行期读数），不用总开关 on：否则总开关关但覆盖项 true 时
-  // 用户看不到也改不了这个开关。
-  const showHides = on || mounted
-  // 按钮与 MCP 卡片统一为「动作语义」配色（用户截图确认）：
-  // 启用中=红「停用」、停用中=绿「启用」。注意 C.toggle 的参数语义是 disabled
-  // （停用=绿），直接传 on 会得到相反效果 —— 必须反转传参 C.toggle(!on)。
-  return (
-    <section className="ri-feature" aria-label={t('ri.autoManageTitle')}>
-      <div className="ri-featureIcon" aria-hidden="true">✦</div>
-      <div className="ri-featureBody">
-        <div className="ri-featureHead">
-          <h3 className="ri-featureTitle">{t('ri.autoManageTitle')}</h3>
-          <span className={`ri-pill ${on ? 'ri-pill--ok' : 'ri-pill--muted'}`}>
-            <i />{on ? t('ri.autoManageOn') : t('ri.autoManageOff')}
-          </span>
-        </div>
-        <p className="ri-featureDesc">{on ? t('ri.v2.autoOnDesc') : t('ri.v2.autoOffDesc')}</p>
-        {showHides && (
-          <>
-            <div className="ri-choice">
-              <span className="ri-choiceLabel">{t('ri.hidesLabel')}</span>
-              <div className="ri-seg" role="group" aria-label={t('ri.hidesLabel')}>
-                <button
-                  type="button"
-                  className="ri-segBtn"
-                  aria-pressed={hides === 'disabled'}
-                  disabled={hidesBusy}
-                  onClick={() => void setHides('disabled')}
-                >
-                  {t('ri.hidesDisabled')}
-                </button>
-                <button
-                  type="button"
-                  className="ri-segBtn"
-                  aria-pressed={hides === 'all'}
-                  disabled={hidesBusy}
-                  onClick={() => void setHides('all')}
-                >
-                  {t('ri.hidesAll')}
-                </button>
-              </div>
-            </div>
-            <p className="ri-choiceHint">{hides === 'all' ? t('ri.v2.hidesAllDesc') : t('ri.v2.hidesDisabledDesc')}</p>
-            {hidesErr && <div className="ri-alert ri-alert--severe" role="alert">{hidesErr}</div>}
-          </>
-        )}
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        aria-label={t('ri.autoManageTitle')}
-        className="ri-switch"
-        disabled={busy}
-        onClick={onToggle}
-      >
-        <span />
-      </button>
-    </section>
-  )
-}
 /** `/models` 返回的 provider 目录项（前端只消费 providers；其余字段留给调用方/自测）。 */
 interface RouteProviderEntry {
   provider: string
@@ -1303,117 +1073,6 @@ function RouteOverridesCard(props: {
   )
 }
 
-function ApplyTimingCard(props: {
-  applyMode: 'immediate' | 'next-session'
-  hasPending: boolean
-  busy: boolean
-  t: Props['t']
-  onModeChange: (mode: 'immediate' | 'next-session') => void
-  loadMcp: () => void
-  ensureToken: () => Promise<string | null>
-  setError: (msg: string | null) => void
-  showWarn: (text: string, severe: boolean) => void
-  setBusy: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
-}): React.ReactElement {
-  const { applyMode, hasPending, busy, t, onModeChange, loadMcp, ensureToken, setError, showWarn, setBusy } = props
-
-  const switchMode = useCallback(async (mode: 'immediate' | 'next-session') => {
-    if (mode === applyMode) return
-    const token = await ensureToken()
-    const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers['x-panel-token'] = token
-    fetch('/api/mcp-skill-panel/config', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ applyMode: mode }),
-    })
-      .then((r) => r.json() as Promise<{ ok: boolean; applyMode?: string; error?: string }>)
-      .then((b) => {
-        if (!b.ok) throw new Error(b.error ?? 'config update failed')
-        onModeChange(mode)
-        loadMcp()
-      })
-      .catch((err: unknown) => {
-        setError(t('ri.toggleError', { error: err instanceof Error ? err.message : String(err) }))
-      })
-  }, [applyMode, ensureToken, onModeChange, loadMcp, setError, t])
-
-  const applyPending = useCallback(async () => {
-    // 「立即应用（知晓费用）」：强制把这批待办在当轮改变工具集 → 前缀失效、按 miss 计费。
-    // 0.6.0：服务端要求 body 带 { confirm: true }（见 routes.ts 该端点的加固注释）——
-    // 「用户已知晓费用」必须是显式动作，不能被裸 POST（模型/脚本）静默满足。
-    // 这里先弹二次确认对话框（费用说明），用户点「确定」才发请求。
-    if (!window.confirm(t('ri.applyPendingConfirm'))) return
-    showWarn(t('ri.cacheWarn'), true)
-    setBusy((prev) => ({ ...prev, applyMode: true }))
-    setError(null)
-    const token = await ensureToken()
-    const headers: Record<string, string> = { 'content-type': 'application/json' }
-    if (token) headers['x-panel-token'] = token
-    fetch('/api/mcp-skill-panel/mcp/applyPending', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ confirm: true }),
-    })
-      .then((r) => r.json() as Promise<{ ok: boolean; applied?: number; error?: string }>)
-      .then((b) => {
-        if (!b.ok) throw new Error(b.error ?? 'applyPending failed')
-        loadMcp()
-        showWarn(t('ri.appliedPending', { n: b.applied ?? 0 }), false)
-      })
-      .catch((err: unknown) => {
-        setError(t('ri.toggleError', { error: err instanceof Error ? err.message : String(err) }))
-      })
-      .finally(() => setBusy((prev) => ({ ...prev, applyMode: false })))
-  }, [ensureToken, loadMcp, showWarn, setError, setBusy, t])
-
-  const modeBtn = (mode: 'immediate' | 'next-session'): React.CSSProperties => ({
-    font: 'inherit',
-    cursor: 'pointer',
-    border: '1px solid',
-    borderRadius: 6,
-    padding: '4px 12px',
-    fontSize: 12,
-    fontWeight: applyMode === mode ? 600 : 400,
-    color: applyMode === mode
-      ? 'var(--dsw-alias-label-primary)'
-      : 'var(--dsw-alias-label-tertiary)',
-    background: applyMode === mode
-      ? 'color-mix(in srgb, var(--dsw-alias-state-info-primary, #4a90d9) 16%, transparent)'
-      : 'transparent',
-    borderColor: applyMode === mode
-      ? 'var(--dsw-alias-state-info-primary, #4a90d9)'
-      : 'var(--dsw-alias-border-l2)',
-  })
-
-  return (
-    <div style={C.card}>
-      <div style={C.cardTop}>
-        <h3 style={C.cardTitle}>{t('ri.applyTiming')}</h3>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button type="button" style={modeBtn('immediate')} onClick={() => void switchMode('immediate')}>
-            {t('ri.applyImmediate')}
-          </button>
-          <button type="button" style={modeBtn('next-session')} onClick={() => void switchMode('next-session')}>
-            {t('ri.applyNextSession')}
-          </button>
-        </div>
-      </div>
-      <p style={{ ...C.cardDesc, whiteSpace: 'pre-line' }}>{t('ri.applyModeDesc')}</p>
-      {applyMode === 'next-session' && hasPending && (
-        <button
-          type="button"
-          style={{ ...C.toggle(true), ...(busy ? C.toggleDisabled : {}), alignSelf: 'flex-start', marginTop: 4 }}
-          disabled={busy}
-          onClick={() => void applyPending()}
-        >
-          {busy ? t('ri.pending') : t('ri.applyPendingBtn')}
-        </button>
-      )}
-    </div>
-  )
-}
-
 /** 进程级随机令牌的模块级缓存（工具级禁用端点用；令牌全程不变，复用免重复请求）。 */
 let toolTokenPromise: Promise<string | null> | null = null
 function ensureToolToken(): Promise<string | null> {
@@ -1539,15 +1198,12 @@ function BudgetCard(props: { state: McpView; t: Props['t']; loadMcp: () => void 
 function McpPanel(props: {
   state: McpView
   t: Props['t']
-  busy: Record<string, boolean>
-  onToggle: (row: McpRow) => void
-  statusOf: (row: McpRow) => { label: string; color: string; bg: string; title?: string }
   applyMode: 'immediate' | 'next-session'
   loadMcp: () => void
   /** 当前会话 id（透传用）；undefined = 宿主未提供或不透传，请求保持旧行为 */
   session?: string
 }): React.ReactElement {
-  const { state, t, busy, onToggle, statusOf, applyMode, loadMcp, session } = props
+  const { state, t, applyMode, loadMcp, session } = props
   // 工具级禁用精简：每个 server 展开的工具下拉（已折叠/展开）
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   // 工具行禁用开关临时态（立即生效后由 loadMcp 校准）
