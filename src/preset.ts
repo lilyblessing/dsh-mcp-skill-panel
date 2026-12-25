@@ -62,13 +62,18 @@ export function setRowFlag(text: string, rowId: string, key: string, value: bool
   const lines = text.split(/\r?\n/)
   const { idx, end } = requireRow(lines, rowId)
   const block = lines.slice(idx, end)
-  const flagRe = new RegExp(`^\\s*${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
+  // E-obs1：只认该行 `- id:` 的直接子键缩进（rowIndent+2）。旧实现用 ^\s* 泛匹配，
+  // config: 下嵌套的同名键（如 `    disabled: true`）会被误当行级标记删除/翻转。
+  const rowIndent = indentOf(lines[idx])
+  const childIndent = rowIndent + 2
+  const pad = ' '.repeat(childIndent)
+  const flagRe = new RegExp(`^\\s{${childIndent}}${escapeRegExp(key)}:\\s*(true|false)\\s*$`)
   const flagAt = block.findIndex((line) => flagRe.test(line))
   if (flagAt >= 0) {
     if (value) {
       // 已有标记但为 false → 替换为 true（反转）；已有 true → 文本不变（幂等）
       if (/:\s*false\s*$/.test(block[flagAt])) {
-        lines.splice(idx + flagAt, 1, `  ${key}: true`)
+        lines.splice(idx + flagAt, 1, `${pad}${key}: true`)
         return lines.join(nl)
       }
       return text
@@ -78,7 +83,7 @@ export function setRowFlag(text: string, rowId: string, key: string, value: bool
     return lines.join(nl)
   }
   if (value) {
-    lines.splice(idx + 1, 0, `  ${key}: true`)
+    lines.splice(idx + 1, 0, `${pad}${key}: true`)
     return lines.join(nl)
   }
   return text
@@ -368,7 +373,10 @@ export function rowDisabledState(text: string, rowId: string): boolean | null {
   const located = locateRow(lines, rowId)
   if (!located) return null
   const block = lines.slice(located.idx, located.end)
-  const flagLine = block.find((line) => /^\s*disabled:\s*(true|false)\s*$/.test(line))
+  // E-obs1：与 setRowFlag 同口径，只认行级直接子键缩进，config 下嵌套的 disabled 不算行级标记。
+  const childIndent = indentOf(lines[located.idx]) + 2
+  const flagRe = new RegExp(`^\\s{${childIndent}}disabled:\\s*(true|false)\\s*$`)
+  const flagLine = block.find((line) => flagRe.test(line))
   if (!flagLine) return null
   return /:\s*true\s*$/.test(flagLine)
 }

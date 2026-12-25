@@ -16,7 +16,7 @@ mkdirSync(outDir, { recursive: true })
 // @deepseek-ai/* 宿主包，仓库里的 devDependencies 不完整会直接 ERR_MODULE_NOT_FOUND）
 const entry = join(root, 'lib', 'preset-text.js')
 const mod = await import(`file://${entry.replace(/\\/g, '/')}`)
-const { setRowConfigKeys, configValueToYaml, configKeysToYamlText } = mod
+const { setRowConfigKeys, configValueToYaml, configKeysToYamlText, setRowFlag, rowDisabledState } = mod
 
 let failed = 0
 const check = (label, actual, expected) => {
@@ -207,6 +207,34 @@ check('⑫d 真布尔仍裸写', configValueToYaml(true), 'true')
 check('⑫e 真数字仍裸写', configValueToYaml(300), '300')
 check('⑫f 路径仍裸写', configValueToYaml('D:\\a\\b'), 'D:\\a\\b')
 check('⑫g 普通字符串仍裸写', configValueToYaml('mimo-v2.5'), 'mimo-v2.5')
+
+// ⑬ E-obs1：行级标记只认 `- id:` 的直接子键缩进，config 下嵌套同名键不得被误读/误删/误翻转
+const nestedOnly = [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '    serverName: a',
+  '',
+].join('\n')
+check('⑬a rowDisabledState 忽略 config 嵌套 disabled（无行级标记 → null）', rowDisabledState(nestedOnly, 'mcp-a'), null)
+check('⑬b setRowFlag(false) 不误删 config 嵌套 disabled 键', setRowFlag(nestedOnly, 'mcp-a', 'disabled', false), nestedOnly)
+const nestedFirst = [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '  disabled: false',
+  '  name: x',
+  '',
+].join('\n')
+check('⑬c rowDisabledState 读到行级 false，不被更靠前的嵌套 true 抢占', rowDisabledState(nestedFirst, 'mcp-a'), false)
+check('⑬d setRowFlag(true) 翻转行级 false 并保留嵌套 disabled 键', setRowFlag(nestedFirst, 'mcp-a', 'disabled', true), [
+  '- id: mcp-a',
+  '  config:',
+  '    disabled: true',
+  '  disabled: true',
+  '  name: x',
+  '',
+].join('\n'))
 
 if (failed > 0) {
   console.error(`\nrowconfig selftest FAILED: ${failed} check(s)`)
