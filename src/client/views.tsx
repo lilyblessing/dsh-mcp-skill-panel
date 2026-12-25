@@ -12,7 +12,6 @@ import { PANEL_CSS } from './theme'
 interface Props {
   /** 由 locale 插槽注入：NS 字典的翻译函数 */
   t: (key: string, params?: Record<string, string | number>) => string
-  close?: () => void
   /**
    * 宿主 `settings.section` 槽位的标准 props 之一（`dsh-client-ui-session` 对
    * `GlobalStandardProps` 的 module augmentation；runner 的 slot-catalog 亦声明
@@ -376,6 +375,22 @@ function RuntimeOverview({ state, t }: { state: McpView; t: Props['t'] }): React
       </div>
     </div>
   )
+}
+
+function liveToolCount(row: McpRow): number | null {
+  if (row.runtimeState === undefined) return row.tools
+  if (row.runtimeState === 'connected') return row.runtimeToolCount ?? 0
+  return null
+}
+
+function toolToggleLabel(busy: boolean, disabled: boolean, t: Props['t']): string {
+  if (busy) return t('ri.pending')
+  return disabled ? t('ri.enable') : t('ri.disable')
+}
+
+function skillToggleLabel(busy: boolean, visible: boolean, t: Props['t']): string {
+  if (busy) return t('ri.pending')
+  return visible ? t('ri.disable') : t('ri.enable')
 }
 
 export function RuntimeInventorySection(props: Props): React.ReactElement {
@@ -808,14 +823,13 @@ function RouteOverridesCard(props: {
       ...Object.keys(state.autoManageByRoutePersisted),
     ]),
   ].filter((key) => !catalogKeys.has(key))
-  const sourceLabel =
-    active.source === 'model'
-      ? t('ri.routeSourceModel')
-      : active.source === 'provider'
-        ? t('ri.routeSourceProvider')
-        : active.source === 'master'
-          ? t('ri.routeSourceMaster')
-          : t('ri.routeSourceNoRoute')
+  let sourceLabel: string
+  switch (active.source) {
+    case 'model': sourceLabel = t('ri.routeSourceModel'); break
+    case 'provider': sourceLabel = t('ri.routeSourceProvider'); break
+    case 'master': sourceLabel = t('ri.routeSourceMaster'); break
+    default: sourceLabel = t('ri.routeSourceNoRoute')
+  }
   const routeLabel = active.provider && active.model ? `${active.provider}/${active.model}` : t('ri.routeUnknown')
   // 诊断装配（无 agent）时 source='no-route'：必须显式说出来，否则用户看到
   // 「强制开」却没生效会以为是 bug（评审 §6-2 的隐藏风险）。
@@ -1202,9 +1216,7 @@ function McpPanel(props: {
             const isBulkBusy = Boolean(bulkBusy[row.serverName])
             const allToolNames = toolList.map((tool) => tool.name)
             const filteredToolNames = visibleTools.map((tool) => tool.name)
-            const liveCount = row.runtimeState === undefined
-              ? row.tools
-              : row.runtimeState === 'connected' ? (row.runtimeToolCount ?? 0) : null
+            const liveCount = liveToolCount(row)
             const monogram = row.serverName.split(/[-_]/)[0].slice(0, 2).toUpperCase()
             return (
               <article key={row.entryId} className="ri-server" data-open={isOpen ? 'true' : 'false'}>
@@ -1274,7 +1286,7 @@ function McpPanel(props: {
                                   disabled={tBusy}
                                   onClick={() => void toolToggle(row, tool)}
                                 >
-                                  {tBusy ? t('ri.pending') : tool.disabled ? t('ri.enable') : t('ri.disable')}
+                                  {toolToggleLabel(tBusy, tool.disabled, t)}
                                 </button>
                                 <span className="ri-toolName" style={C.toolName}>{tool.name.replace(/^mcp__[^_]+__/, '')}</span>
                                 <span className="ri-toolDesc" style={C.toolDesc}>{tool.description || '—'}</span>
@@ -1360,7 +1372,7 @@ function RowConfigModal(props: {
     return h
   }, [])
 
-  const applyConfig = useCallback((config: Record<string, unknown>, intent?: Record<string, unknown>) => {
+  const applyConfig = useCallback((config: Record<string, unknown>) => {
     const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v))
     setTransport(str(config.transport) || 'stdio')
     setCommand(str(config.command))
@@ -1380,7 +1392,6 @@ function RowConfigModal(props: {
     // 缺 cwd 且是 stdio → 这是 codegraph 类故障的典型特征，给出针对性提示
     const missing = (config.cwd === undefined || str(config.cwd) === '') && (str(config.transport) === 'stdio' || config.command !== undefined)
     setLiveMissingCwd(missing)
-    void intent
   }, [])
 
   useEffect(() => {
@@ -1571,7 +1582,7 @@ function SkillPanel(props: {
                 disabled={isBusy}
                 onClick={() => onToggle(row)}
               >
-                {isBusy ? t('ri.pending') : visible ? t('ri.disable') : t('ri.enable')}
+                {skillToggleLabel(isBusy, visible, t)}
               </button>
             </div>
             <p style={C.cardDesc}>{row.description}</p>
