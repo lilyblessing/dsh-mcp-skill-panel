@@ -42,7 +42,8 @@
     "selftest:mcp": "node scripts/selftest-mcp.mjs",
     "selftest:pending": "node scripts/selftest-pending.mjs",
     "selftest:inner": "node scripts/selftest-inner-exec.mjs",
-    "prepublishOnly": "npm run build && npm run verify && npm run selftest:rowconfig && npm run selftest:mcp && npm run selftest:pending && npm run selftest:inner"
+    "selftest:state": "node scripts/selftest-state.mjs",
+    "prepublishOnly": "npm run build && npm run verify && npm run selftest:rowconfig && npm run selftest:mcp && npm run selftest:pending && npm run selftest:inner && npm run selftest:state"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",

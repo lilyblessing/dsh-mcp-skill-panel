@@ -124,7 +124,9 @@ export function stateMiddleLayerHides(state: StateFile): 'disabled' | 'all' {
 }
 
 let stateCache: StateFile | null = null
-let stateDirty = false
+/** 状态版本：每次 writeState 调用 +1；只有写盘成功后才推进 persistedStateVersion。 */
+let stateVersion = 0
+let persistedStateVersion = 0
 let stateWriteChain: Promise<void> = Promise.resolve()
 
 export async function readState(): Promise<StateFile> {
@@ -150,17 +152,25 @@ export async function readState(): Promise<StateFile> {
 
 export async function writeState(state: StateFile): Promise<void> {
   stateCache = state
-  stateDirty = true
-  stateWriteChain = stateWriteChain
+  stateVersion += 1
+  const myVersion = stateVersion
+  // 串行队列 + 合并：前一笔在飞期间多次 writeState 时，队首任务写的是最新 stateCache，
+  // 后续任务发现「已落盘版本 ≥ 自己的版本」即复用那次成功结果（不重复 IO）。
+  // B-obs3：旧实现用一个全局 dirty 位并在 I/O 前清掉 —— A 写失败时 B 的任务看到
+  // dirty=false 直接成功返回，但 B 的状态从未落盘。改为按版本记账：只有真正写盘
+  // 成功才推进 persistedStateVersion；失败不推进，排队的后续任务会继续尝试落盘。
+  const task = stateWriteChain
     .catch(() => {})
     .then(async () => {
-      if (!stateDirty) return
-      stateDirty = false
+      if (persistedStateVersion >= myVersion) return
+      const targetVersion = stateVersion
       const current = stateCache ?? state
       await mkdir(STATE_DIR, { recursive: true })
       await writeFileAtomic(STATE_FILE, JSON.stringify(current, null, 2), 'utf8')
+      persistedStateVersion = targetVersion
     })
-  await stateWriteChain
+  stateWriteChain = task
+  await task
 }
 
 /** AI-owner 标记读写：state.json 的 ai 段（entryId → {at}）。 */
