@@ -22,6 +22,7 @@
  * 不产生运行时新依赖（type-only import，tsdown external 无影响）。
  */
 import type { Context } from '@deepseek-ai/cordis';
+import type { McpServerConfig } from './mcp-convert';
 /** preset 文件文本解析出的单行 MCP 配置（key = 短 rowId，如 mcp-filesystem）。
  *
  * P1 直读（2026-09-09）：除 serverName/transport/超时外，追加 dsh-mcp-client
@@ -80,19 +81,8 @@ export interface PresetMcpRow {
     /** 该行的 dsh-mcp-client 全量挂载配置（P1 直读新增；缺省=旧快照行）。 */
     config?: PresetMcpClientConfig;
 }
-/** dsh-mcp-client 行 config 全量子集（与 mcp-convert.ts McpServerConfig 对齐）。 */
-export interface PresetMcpClientConfig {
-    serverName: string;
-    transport: 'stdio' | 'streamable-http';
-    command?: string;
-    args?: string[];
-    env?: Record<string, string>;
-    cwd?: string;
-    url?: string;
-    headers?: Record<string, string>;
-    toolCallTimeoutMs?: number;
-    failOnStartupError?: boolean;
-}
+/** dsh-mcp-client 行 config 全量子集（等价复用 mcp-convert.ts McpServerConfig）。 */
+export type PresetMcpClientConfig = McpServerConfig;
 /** 由 PresetMcpParsed 组装挂载 config（transport 归一失败/缺失时返回 undefined）。 */
 export declare function presetConfigOf(parsed: PresetMcpParsed): PresetMcpClientConfig | undefined;
 /**
