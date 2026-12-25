@@ -10,19 +10,12 @@ export const en: Record<string, string> = {
   'ri.empty': 'No data yet.',
   'ri.session': 'Session',
   'ri.preset': 'Preset',
-  'ri.cwd': 'Workspace',
   // stats
-  'ri.statMcpServers': '{n} servers',
-  'ri.statMcpDisabled': '{n} disabled',
   // 有效统计 / 工具预算（0.6.0 移植 PR #17 特性 2/3）
   // 口径纪律：这里是「工具级启用数」（扣掉工具级禁用），**不是**「实际进入上下文」——
   // server 级隐藏（AI 临时启用 / hideAll）与 project-mcp 工作区过滤都未计入。
   // 分母限定：`mcpToolsTotal` 只统计**已挂载 server** 的注册工具（走 schemas 注册表视图），
   // 与行级计数器的目录快照分母不同源，故文案必须带上这个限定词（评审 cbc-N4 / 子代理 NIT-4）。
-  'ri.statMcpToolsEffective': '{enabled} / {total} MCP tools enabled (mounted servers only)',
-  'ri.statMcpTokensEffective': '~{enabled}k / ~{total}k tokens',
-  'ri.statToolsAll': '{n} tools total',
-  'ri.toolEnabledCaliber': 'Tools enabled at the tool level (disabled tools are dropped when the prompt is assembled). Server-level hiding and workspace filtering are not counted.',
   'ri.budgetLabel': 'Tool budget',
   'ri.budgetOver': '{used} / {budget} tools — over budget',
   'ri.budgetOk': '{used} / {budget} tools',
@@ -38,31 +31,17 @@ export const en: Record<string, string> = {
   'ri.statSkills': '{n} skills',
   'ri.statSkillsVisible': '{n} model-visible',
   // mcp card
-  'ri.statusActive': 'Active',
-  'ri.statusDisabled': 'Disabled',
-  'ri.statusIdle': 'No tools',
-  'ri.statusFailed': 'Failed',
   'ri.statusUnregistered': 'Not registered',
   'ri.statusUnregisteredHint':
     'The row is enabled and running but has registered 0 tools — the subprocess likely failed to start or is idling (e.g. a missing project index). Tools still listed below come from the cached catalog; dsh_mcp_call will retry once before failing.',
-  'ri.toolsCount': '{n} tools',
-  'ri.tokensCount': '~{n}k tokens',
-  'ri.transport': 'transport',
   'ri.disable': 'Disable',
   'ri.enable': 'Enable',
   'ri.pending': 'Working…',
   // add MCP (quick migration)
-  'ri.addMcp': 'Add MCP',
-  'ri.addMcpPasteHint': 'Paste mcpServers JSON from another harness (e.g. Claude Code .mcp.json), then preview and confirm.',
   'ri.addMcpTarget': 'Target',
   'ri.addMcpTargetGlobal': 'Global',
   'ri.addMcpTargetProject': 'Project',
   'ri.addMcpNoWorkspace': 'No session workspace — cannot add project MCP.',
-  'ri.addMcpPreview': 'Preview',
-  'ri.addMcpPreviewNames': 'Parsed',
-  'ri.addMcpConfirm': 'Add',
-  'ri.addMcpCancel': 'Close',
-  'ri.addMcpError': 'Failed: {error}',
   'ri.projectBadge': 'Project',
   // add skill (create skill modal)
   'ri.addSkill': 'Create Skill',
@@ -78,8 +57,6 @@ export const en: Record<string, string> = {
   'ri.addSkillConfirm': 'Create',
   'ri.addSkillCancel': 'Cancel',
   'ri.addSkillError': 'Failed: {error}',
-  'ri.toolListShow': 'Tools',
-  'ri.toolListHide': 'Tools',
   // more-config drawer (0.6.0)
   'ri.moreConfig': 'More config…',
   'ri.cfgTitle': 'Mount config',
@@ -102,13 +79,8 @@ export const en: Record<string, string> = {
   'ri.skillSource': 'source: {source}',
   'ri.modelVisible': 'Model',
   'ri.modelHidden': 'Hidden',
-  'ri.modelViaMiddleLayer': 'Middle layer',
-  'ri.modelViaMiddleLayerHint':
-    'Not directly visible to the model this turn: the middle layer hides every MCP server (hide scope = all) for models the middle layer is active on, so these tools are dropped from the assembled tool list and reached via dsh_mcp_search / dsh_mcp_call instead. The server itself keeps running.',
   'ri.userVisible': 'User',
   // toggles
-  'ri.toggleOffHint': 'Release context: tools disappear immediately.',
-  'ri.toggleOnHint': 'Restore tools without restart.',
   'ri.toggleError': 'Toggle failed: {error}',
   'ri.skillToggleOffHint': 'Remove this skill from the model catalog.',
   'ri.skillToggleOnHint': 'Make this skill model-visible again.',
@@ -117,36 +89,8 @@ export const en: Record<string, string> = {
     "Toggling mid-session invalidates this session's prompt cache: the next request is billed at miss rate (~5-12.5× hit). Prefer toggling at a session boundary.",
   'ri.cacheWarnDismiss': 'Dismiss',
   // apply timing
-  'ri.applyTiming': 'Apply timing',
-  'ri.applyImmediate': 'Immediate',
-  'ri.applyNextSession': 'Next session',
-  'ri.applyModeDesc':
-    "How manual toggles differ from on-demand middle-layer calls:\n· Immediate (default): a manual toggle changes the model-visible tools on the very next turn, invalidating this session's prefix cache from that turn onward — billed at miss rate (~5-12.5× hit). Use when you need to release/restore context right away.\n· Next session: a manual toggle only records intent; the current session keeps its toolset unchanged for all remaining turns (zero cache invalidation, zero extra cost) and applies at the next new session (before its first request) or after a DSH restart. Note: the current session will NOT release context just because you turned an MCP off (use \"Apply pending\" to force it).\n· Both modes: on-demand calls to disabled MCPs via the AI middle layer (dsh_mcp_search / dsh_mcp_call) always work — they temporarily enable and call outside the model request and never change your per-turn prefix, so they never cause a cache miss. Only manual toggles change the prefix.",
-  'ri.applyPendingBtn': 'Apply pending now',
-  'ri.applyDeferredHint': 'Intent recorded; it takes effect at the next new session or after a DSH restart.',
-  'ri.pendingBadge': 'Pending',
-  'ri.aiOwnedBadge': 'AI (temp)',
-  'ri.aiOwnedHint':
-    'Temporarily enabled by the model via dsh_mcp_call (AI middle layer). Stays invisible to the model and is auto-disabled after ~30s idle — unlike you opening it yourself: no cache cost, no permanent tool prefix.',
-  'ri.applyPendingConfirm':
-    'Apply pending changes now? This makes the tool prefix change on the very next turn — this session loses its prefix cache (KV-Cache 100% miss, ~5-12.5× hit rate) at that turn. Continue?',
-  'ri.appliedPending': 'Applied {n} pending change(s).',
   // autoManage switch
-  'ri.autoManageTitle': 'AI Middle Layer',
-  'ri.autoManageOn': 'On',
-  'ri.autoManageOff': 'Off',
-  'ri.autoManageDescOn':
-    'Disabled MCP servers stay hidden from the model and are used on demand via dsh_mcp_search / dsh_mcp_call (keep-alive enable + idle reaping). Servers you enabled stay directly visible (e.g. memory for recall, filesystem for IO); AI-temporarily-enabled servers never pollute context. Manually enabled servers are never auto-disabled.',
-  'ri.autoManageDescOff':
-    'Off: tools of enabled MCP servers are directly visible to the model (classic mode).',
   // middle-layer hide scope (property 5a): 'all' also hides servers you enabled
-  'ri.hidesLabel': 'Middle layer hides',
-  'ri.hidesDisabled': 'Disabled servers only',
-  'ri.hidesAll': 'All MCP servers',
-  'ri.hidesDescDisabled':
-    'Only the servers you switched off go behind the middle layer. Servers you left enabled stay fully visible to the model — a single 450-tool server can blow past a provider tool cap on its own.',
-  'ri.hidesDescAll':
-    'Every MCP server is hidden from models where the middle layer is active, including the ones you enabled, and is reached via dsh_mcp_search / dsh_mcp_call instead. Servers keep running, so a model whose route has the middle layer off still sees all their tools directly.',
   // per-model override (property 4)
   'ri.routeTitle': 'Per-model override',
   'ri.routeDesc':
@@ -199,7 +143,6 @@ export const en: Record<string, string> = {
   'ri.toolBulkEnableFiltered': 'Enable {n} filtered',
   'ri.toolBulkDone': '{n} tool(s) changed.',
   'ri.toolBulkIgnored': '{n} name(s) not recognized (the catalog may have changed).',
-  'ri.toolEnabledOf': '{enabled} of {total} tools enabled',
   // ── 0.8.2 modern panel ──────────────────────────────────────────────
   'ri.v2.live': 'Managed · live',
   'ri.v2.mRuntime': 'Runtime',
@@ -212,12 +155,7 @@ export const en: Record<string, string> = {
   'ri.v2.mProgressiveHint': 'search → dispatch',
   'ri.v2.mDirectHint': 'native tool declarations',
   'ri.v2.mDeclared': 'Direct MCP declarations',
-  'ri.v2.mDeclaredValue': '2',
   'ri.v2.mDeclaredHint': 'search + call only',
-  'ri.v2.autoOnDesc': 'MCP tools stay out of the model tool list. The model discovers them with dsh_mcp_search and calls them on demand through dsh_mcp_call. Servers stay resident, so the tool surface does not change between calls.',
-  'ri.v2.autoOffDesc': 'MCP tools are exposed to the model as native tool declarations.',
-  'ri.v2.hidesDisabledDesc': 'Hide only servers marked disabled in configuration. Other servers stay directly visible when the middle layer is active.',
-  'ri.v2.hidesAllDesc': 'All connected MCP servers remain available to dsh_mcp_call, but never enter the model tool declarations for routes using the middle layer.',
   'ri.v2.serversTitle': 'MCP servers',
   'ri.v2.searchPlaceholder': 'Filter servers…',
   'ri.v2.noMatch': 'No MCP server matches this filter.',
@@ -230,14 +168,11 @@ export const en: Record<string, string> = {
   'ri.v2.unknown': 'Unknown',
   'ri.v2.officialDisabled': 'Disabled (official)',
   'ri.v2.viaMiddle': 'via middle layer',
-  'ri.v2.direct': 'direct',
   'ri.v2.toolsCount': '{n} tools',
-  'ri.v2.tokensApprox': '~{n} tokens',
   'ri.v2.toolsAvailable': '{enabled} / {total} available',
   'ri.v2.noToolsExposed': 'Connected, but this server currently exposes no tools.',
   'ri.v2.advancedTitle': 'Advanced settings',
   'ri.v2.advancedSub': 'Per-model routing · tool budget',
-  'ri.v2.searchGlyph': 'Search',
   'ri.v2.officialAddHint': 'To add an MCP server, use the official DeepSeek Harness connector. This panel only manages resident hosting, discovery and dispatch for configured servers.',
   'ri.toolNoMatch': 'No tool matches the filter.',
 }
@@ -251,20 +186,12 @@ export const zh: Record<string, string> = {
   'ri.empty': '暂无数据',
   'ri.session': '会话',
   'ri.preset': '预设',
-  'ri.cwd': '工作目录',
   // stats
-  'ri.statMcpServers': '{n} 个服务器',
-  'ri.statMcpDisabled': '{n} 个已停用',
   // 有效统计 / 工具预算（0.6.0 移植 PR #17 特性 2/3）
   // 口径纪律：这里是「工具级启用数」（扣掉工具级禁用），**不是**「实际进入上下文」——
   // server 级隐藏（AI 临时启用 / hideAll）与 project-mcp 工作区过滤都未计入。
   // 分母限定：`mcpToolsTotal` 只统计**已挂载 server** 的注册工具（schemas 注册表视图），
   // 与行级计数器的目录快照分母不同源（评审 cbc-N4 / 子代理 NIT-4）。
-  'ri.statMcpToolsEffective': 'MCP 工具启用 {enabled} / {total}（分母仅含已挂载 server）',
-  'ri.statMcpTokensEffective': '约 {enabled}k / {total}k token',
-  'ri.statToolsAll': '全部工具 {n} 个',
-  'ri.toolEnabledCaliber':
-    '工具级启用数：被禁用的工具在装配提示词时被剔除（server 级隐藏与工作区过滤不计入这个数）。',
   'ri.budgetLabel': '工具预算',
   'ri.budgetOver': '{used} / {budget} 个工具 —— 已超预算',
   'ri.budgetOk': '{used} / {budget} 个工具',
@@ -277,34 +204,18 @@ export const zh: Record<string, string> = {
   'ri.statSkills': '{n} 个技能',
   'ri.statSkillsVisible': '{n} 个模型可见',
   // mcp card
-  'ri.statusActive': '运行中',
-  'ri.statusDisabled': '已停用',
-  'ri.statusIdle': '无工具',
-  'ri.statusFailed': '异常',
   'ri.statusUnregistered': '未注册工具',
   'ri.statusUnregisteredHint':
     '该行已启用且在运行，但**零工具注册** —— 子进程多半没起来或空转（如缺项目索引）。下方列出的工具来自目录快照，不代表当前可用；dsh_mcp_call 会重试一次后失败。',
-  'ri.toolsCount': '{n} 个工具',
-  'ri.tokensCount': '约 {n}k token',
-  'ri.transport': '传输',
   'ri.disable': '停用',
   'ri.enable': '启用',
   'ri.pending': '处理中…',
   // 添加 MCP（快速迁移）
-  'ri.addMcp': '添加 MCP',
-  'ri.addMcpPasteHint': '粘贴其它 harness 的 mcpServers JSON（如 Claude Code 的 .mcp.json），转换预览后确认添加。',
   'ri.addMcpTarget': '目标',
   'ri.addMcpTargetGlobal': '全局',
   'ri.addMcpTargetProject': '项目',
   'ri.addMcpNoWorkspace': '无会话工作空间，无法添加项目 MCP。',
-  'ri.addMcpPreview': '转换预览',
-  'ri.addMcpPreviewNames': '解析到',
-  'ri.addMcpConfirm': '确认添加',
-  'ri.addMcpCancel': '关闭',
-  'ri.addMcpError': '操作失败：{error}',
   'ri.projectBadge': '项目',
-  'ri.toolListShow': '工具',
-  'ri.toolListHide': '工具',
   // 「更多配置」抽屉（0.6.0）
   'ri.moreConfig': '更多配置…',
   'ri.cfgTitle': '挂载配置',
@@ -341,13 +252,8 @@ export const zh: Record<string, string> = {
   'ri.skillSource': '来源：{source}',
   'ri.modelVisible': '模型可见',
   'ri.modelHidden': '模型隐藏',
-  'ri.modelViaMiddleLayer': '经中间层取用',
-  'ri.modelViaMiddleLayerHint':
-    '本轮模型看不到它：中间层隐藏范围为「全部 MCP server」且本模型走中间层，这些工具已被装配过滤整条剔除，改经 dsh_mcp_search / dsh_mcp_call 取用（server 仍在运行）。',
   'ri.userVisible': '用户可用',
   // toggles
-  'ri.toggleOffHint': '释放上下文：工具立即从模型目录消失。',
-  'ri.toggleOnHint': '无需重启即可恢复工具。',
   'ri.toggleError': '切换失败：{error}',
   'ri.skillToggleOffHint': '将该技能从模型目录移除。',
   'ri.skillToggleOnHint': '恢复该技能的模型可见性。',
@@ -356,36 +262,8 @@ export const zh: Record<string, string> = {
     '会话中途开关会使本会话的 Prompt Cache 失效，下次请求按 miss 费率计费（约为 hit 的 5~12.5 倍），建议在会话边界操作。',
   'ri.cacheWarnDismiss': '知道了',
   // 生效时机（applyMode）
-  'ri.applyTiming': '生效时机',
-  'ri.applyImmediate': '立即生效',
-  'ri.applyNextSession': '下次会话生效',
-  'ri.applyModeDesc':
-    '用户手动启停开关 与 AI 中间层调用的区别：\n· 立即生效（默认）：手动开关会在下一轮对话立即改变模型看到的工具集，导致该轮起前缀缓存 100% 失效、按 miss 费率计费（约为 hit 的 5~12.5 倍）；适合需要马上释放/恢复上下文时。\n· 下次会话生效：手动开关只记录意图，当前会话全程工具集不变（零缓存失效、零额外费用），直到新开一个会话（其首次请求前）或重启 DSH 才生效；注意此时当前会话不会因为你关掉某 MCP 而立刻释放上下文（可用"立即应用"强制生效）。\n· 两者共同点：AI 中间层对已停用 MCP 的按需调用（dsh_mcp_search / dsh_mcp_call）始终可用——它在模型请求之外临时启用并调用，不改变每轮请求前缀，因此不会造成缓存 miss；只有"手动开关"才会改变前缀、从而可能造成 miss。',
-  'ri.applyPendingBtn': '立即应用待生效变更',
-  'ri.applyDeferredHint': '已记录意图，将在下次（新）会话或 DSH 重启后生效。',
-  'ri.pendingBadge': '待生效',
-  'ri.aiOwnedBadge': 'AI 临时启用',
-  'ri.aiOwnedHint':
-    '该行由模型经 dsh_mcp_call 临时启用（AI 中间层）。它对模型保持不可见，空闲约 30s 后自动关闭——与你手动打开不同：不占上下文、不改每轮工具前缀、无缓存代价。',
-  'ri.applyPendingConfirm':
-    '立即应用待生效变更？该操作会让工具前缀在下一轮发生变化——本次会话在该轮丢失前缀缓存（KV-Cache 100% miss，费率约为 hit 的 5–12.5 倍）。确认继续？',
-  'ri.appliedPending': '已应用 {n} 项待生效变更。',
   // autoManage 开关
-  'ri.autoManageTitle': 'AI 中间层',
-  'ri.autoManageOn': '已开启',
-  'ri.autoManageOff': '已关闭',
-  'ri.autoManageDescOn':
-    '停用的 MCP 服务器对模型隐藏，需要时经 dsh_mcp_search / dsh_mcp_call 按需调用（保活启用 + 空闲回收）；你手动打开的服务器保持模型可见（如 memory 高灵敏召回、filesystem 直接读写）；AI 临时启用的服务器不会污染上下文。用户手动启用的服务器不会被自动停用。',
-  'ri.autoManageDescOff':
-    '关闭后：已启用 MCP 服务器的工具直接对模型可见（经典模式）。',
   // 中间层隐藏范围（特性 5a）：'all' 连已启用的 server 也从模型面隐藏
-  'ri.hidesLabel': '中间层隐藏',
-  'ri.hidesDisabled': '仅手动停用的 server',
-  'ri.hidesAll': '全部 MCP server',
-  'ri.hidesDescDisabled':
-    '只有你手动停用的 server 走中间层；保持启用的 server 仍对模型完全可见 —— 单个 450 工具的 server 就足以顶穿 provider 的工具数上限。',
-  'ri.hidesDescAll':
-    '对中间层生效的模型隐藏**全部** MCP server（含你手动启用的），一律经 dsh_mcp_search / dsh_mcp_call 取用。server 保持运行，所以中间层未生效的模型照样直接看到全部工具。',
   // 按模型覆盖（特性 4）
   'ri.routeTitle': '按模型覆盖',
   'ri.routeDesc':
@@ -436,7 +314,6 @@ export const zh: Record<string, string> = {
   'ri.toolBulkEnableFiltered': '启用筛出的 {n} 个',
   'ri.toolBulkDone': '已改动 {n} 个工具。',
   'ri.toolBulkIgnored': '有 {n} 条未识别（目录可能已变）。',
-  'ri.toolEnabledOf': '{total} 个工具中启用 {enabled} 个',
   // ── 0.8.2 modern panel ──────────────────────────────────────────────
   'ri.v2.live': '托管在线',
   'ri.v2.mRuntime': '运行状态',
@@ -449,12 +326,7 @@ export const zh: Record<string, string> = {
   'ri.v2.mProgressiveHint': '按需检索 → 直派',
   'ri.v2.mDirectHint': '原生工具声明',
   'ri.v2.mDeclared': '模型直连声明',
-  'ri.v2.mDeclaredValue': '0',
   'ri.v2.mDeclaredHint': '仅 search / call 入口',
-  'ri.v2.autoOnDesc': 'MCP 工具不进入模型工具表。模型用 dsh_mcp_search 检索，再经 dsh_mcp_call 按需调用；服务保持常驻，工具声明不随调用抖动。',
-  'ri.v2.autoOffDesc': 'MCP 工具按原生方式直接进入模型工具表。',
-  'ri.v2.hidesDisabledDesc': '仅隐藏配置中标记为停用的 server；中间层生效时，其余 server 仍对模型直接可见。',
-  'ri.v2.hidesAllDesc': '全部已连接的 MCP server 仍可随时经 dsh_mcp_call 取用，但不会进入启用中间层模型的工具声明。',
   'ri.v2.serversTitle': 'MCP 服务',
   'ri.v2.searchPlaceholder': '筛选服务…',
   'ri.v2.noMatch': '没有匹配的 MCP 服务。',
@@ -467,14 +339,11 @@ export const zh: Record<string, string> = {
   'ri.v2.unknown': '状态未知',
   'ri.v2.officialDisabled': '官方已停用',
   'ri.v2.viaMiddle': '经中间层取用',
-  'ri.v2.direct': '直连',
   'ri.v2.toolsCount': '{n} 个工具',
-  'ri.v2.tokensApprox': '约 {n} token',
   'ri.v2.toolsAvailable': '{enabled} / {total} 可用',
   'ri.v2.noToolsExposed': '服务已连接，但当前没有提供工具。',
   'ri.v2.advancedTitle': '高级设置',
   'ri.v2.advancedSub': '按模型路由 · 工具预算',
-  'ri.v2.searchGlyph': '搜索',
   'ri.v2.officialAddHint': '新增 MCP 请从官方 DeepSeek Harness 连接器添加；本面板负责已配置服务器的常驻托管、渐进检索与服务端直派。',
   'ri.toolNoMatch': '没有匹配的工具。',
 }
