@@ -22,7 +22,7 @@
  * 不产生运行时新依赖（type-only import，tsdown external 无影响）。
  */
 import type { Context } from '@deepseek-ai/cordis';
-import type { McpServerConfig } from './mcp-convert';
+import { type McpServerConfig } from './mcp-convert';
 /** preset 文件文本解析出的单行 MCP 配置（key = 短 rowId，如 mcp-filesystem）。
  *
  * P1 直读（2026-09-09）：除 serverName/transport/超时外，追加 dsh-mcp-client

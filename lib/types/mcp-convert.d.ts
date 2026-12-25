@@ -12,6 +12,8 @@
  *
  * 纯逻辑、零依赖（仅类型），可被 scripts/selftest 用构建产物直接覆盖。
  */
+/** 显式 transport/type 标记归一：stdio/command→stdio；streamable-http/http/sse→streamable-http；未知返回 undefined。 */
+export declare function normalizeTransportToken(token: string): 'stdio' | 'streamable-http' | undefined;
 /** 单个 MCP server 的规范化配置（与 dsh-mcp-client 的 config 形状对齐）。
  *
  * P1 直读（2026-09-09）：新增可选 failOnStartupError（yml 直读透传用；

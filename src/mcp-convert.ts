@@ -13,6 +13,14 @@
  * 纯逻辑、零依赖（仅类型），可被 scripts/selftest 用构建产物直接覆盖。
  */
 
+/** 显式 transport/type 标记归一：stdio/command→stdio；streamable-http/http/sse→streamable-http；未知返回 undefined。 */
+export function normalizeTransportToken(token: string): 'stdio' | 'streamable-http' | undefined {
+  const t = token.toLowerCase()
+  if (t === 'stdio' || t === 'command') return 'stdio'
+  if (t === 'streamable-http' || t === 'http' || t === 'sse') return 'streamable-http'
+  return undefined
+}
+
 /** 单个 MCP server 的规范化配置（与 dsh-mcp-client 的 config 形状对齐）。
  *
  * P1 直读（2026-09-09）：新增可选 failOnStartupError（yml 直读透传用；
@@ -110,14 +118,14 @@ function parseServer(name: string, value: unknown, warnings: string[]): McpServe
     return { error: `server "${name}": 配置需为对象` }
   }
   const cfg = value as Record<string, unknown>
-  const explicit = String(cfg.type ?? cfg.transport ?? '').toLowerCase()
+  const explicit = normalizeTransportToken(String(cfg.type ?? cfg.transport ?? ''))
   const command = str(cfg.command)
   const url = str(cfg.url)
-  let transport: McpServerConfig['transport'] | undefined
-  if (explicit === 'stdio' || explicit === 'command') transport = 'stdio'
-  else if (explicit === 'streamable-http' || explicit === 'http' || explicit === 'sse') transport = 'streamable-http'
-  else if (command !== undefined) transport = 'stdio'
-  else if (url !== undefined) transport = 'streamable-http'
+  let transport: McpServerConfig['transport'] | undefined = explicit
+  if (transport === undefined) {
+    if (command !== undefined) transport = 'stdio'
+    else if (url !== undefined) transport = 'streamable-http'
+  }
 
   if (transport === undefined) {
     return { error: `server "${name}": 无法推断传输方式（需要 command=stdio 或 url=http）` }

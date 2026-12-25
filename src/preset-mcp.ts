@@ -24,7 +24,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
-import type { McpServerConfig } from './mcp-convert'
+import { normalizeTransportToken, type McpServerConfig } from './mcp-convert'
 
 /** preset 文件文本解析出的单行 MCP 配置（key = 短 rowId，如 mcp-filesystem）。
  *
@@ -120,14 +120,6 @@ export function parsePresetMcpText(text: string): Map<string, PresetMcpParsed> {
     out.set(rowId, parsed)
   }
   return out
-}
-
-/** transport 显式值归一（mcp-convert.ts:112-113 同规则；未知返回 undefined 交上层原样保留）。 */
-function normalizeTransportToken(token: string): string | undefined {
-  const t = token.toLowerCase()
-  if (t === 'stdio' || t === 'command') return 'stdio'
-  if (t === 'streamable-http' || t === 'http' || t === 'sse') return 'streamable-http'
-  return undefined
 }
 
 /** 去 YAML 标量外层引号（单/双引号各一层；`!!js` 前缀保留给 evalJsScalar 处理）。 */
