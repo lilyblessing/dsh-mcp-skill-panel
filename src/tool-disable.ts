@@ -19,7 +19,7 @@ import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { readState, writeState } from './state'
 import { serverOfMcp } from './catalog'
 import { projectServerOwner } from './project-mcp'
-import { rootContext } from './util'
+import { installAssembleFilter } from './util'
 
 /** 全局禁用：serverName → 禁用的工具全名集合（mcp__<server>__<tool>）。 */
 const disabledTools = new Map<string, Set<string>>()
@@ -232,27 +232,13 @@ function strEquals(a: string, b: string): boolean {
  * 这里对全局表无条件生效、对项目表按 owner===cwd 生效。
  */
 export function installToolDisableFilter(ctx: Context): () => void {
-  return ctx.effect(() => {
-    const off = rootContext(ctx).on(
-      'system-prompt/assemble',
-      (
-        assembly: PromptAssembly,
-        context: unknown,
-        next: () => Promise<PromptAssembly>,
-      ): Promise<PromptAssembly> => {
-        if (assembly && Array.isArray(assembly.tools)) {
-          // 快速通道：禁用表全空时零开销放行（默认场景，无 per-tool 解析）
-          if (disabledTools.size === 0 && projectDisabledTools.size === 0) return next()
-          const cwd = (context as { agent?: { session?: { header?: { cwd?: unknown } } } } | undefined)?.agent?.session?.header?.cwd
-          const workspace = typeof cwd === 'string' ? cwd : undefined
-          assembly.tools = assembly.tools.filter((tool) => {
-            const name = String(tool?.name ?? '')
-            return !isToolDisabled(name, workspace)
-          })
-        }
-        return next()
-      },
-    )
-    return off
-  }, 'mcp-skill-panel: tool disable filter')
+  return installAssembleFilter(ctx, 'mcp-skill-panel: tool disable filter', (assembly, workspace) => {
+    // 快速通道：禁用表全空时零开销放行（默认场景，无 per-tool 解析）
+    if (disabledTools.size === 0 && projectDisabledTools.size === 0) return
+    assembly.tools = assembly.tools.filter((tool) => {
+      const name = String(tool?.name ?? '')
+      return !isToolDisabled(name, workspace)
+    })
+  })
 }
+

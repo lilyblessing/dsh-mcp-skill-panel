@@ -2,6 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 
 /** 把未知错误投影为可读字符串（日志与 HTTP 错误响应）。 */
 export function messageOf(error: unknown): string {
@@ -58,4 +59,25 @@ export function agentRoots(ctx: Context): readonly Agent[] {
     }
   }
   return []
+}
+
+/** 取当前装配上下文里会话工作区 cwd（缺失/非字符串返回 undefined）。 */
+export function sessionWorkspaceOf(context: unknown): string | undefined {
+  const cwd = (context as { agent?: { session?: { header?: { cwd?: unknown } } } } | undefined)?.agent?.session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : undefined
+}
+
+/** 注册常开的 system-prompt/assemble 过滤：统一 cwd 抽取与 tools 数组守卫。 */
+export function installAssembleFilter(
+  ctx: Context,
+  effectName: string,
+  filter: (assembly: PromptAssembly, workspace: string | undefined) => void,
+): () => void {
+  return ctx.effect(() => rootContext(ctx).on(
+    'system-prompt/assemble',
+    (assembly: PromptAssembly, context: unknown, next: () => Promise<PromptAssembly>): Promise<PromptAssembly> => {
+      if (assembly && Array.isArray(assembly.tools)) filter(assembly, sessionWorkspaceOf(context))
+      return next()
+    },
+  ), effectName)
 }

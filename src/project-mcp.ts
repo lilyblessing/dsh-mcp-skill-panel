@@ -30,7 +30,7 @@ import { parseMcpServersJson, resolveServersEnv, serversToRows } from './mcp-con
 import { serverOfMcp } from './catalog'
 import { isMcpEntry, serverNameOf } from './mcp-entry'
 import { readState } from './state'
-import { messageOf, rootContext } from './util'
+import { installAssembleFilter, messageOf, rootContext } from './util'
 
 /** 工作空间根下项目 MCP 的固定目录。 */
 const MCPS_DIR = '.dsh/mcps'
@@ -302,38 +302,23 @@ async function refresh(ctx: Context, root: string, state: WorkspaceState): Promi
  * 非项目 MCP 工具不在此处理（交给 autoManage 的过滤器）。
  */
 function installProjectMcpVisibility(ctx: Context): () => void {
-  return ctx.effect(() => {
-    const off = rootContext(ctx).on(
-      'system-prompt/assemble',
-      (
-        assembly: PromptAssembly,
-        context: unknown,
-        next: () => Promise<PromptAssembly>,
-      ): Promise<PromptAssembly> => {
-        if (assembly && Array.isArray(assembly.tools)) {
-          // 快速通道：无任何项目 MCP 行时零开销放行（默认场景）
-          if (projectOwners.size === 0) return next()
-          const cwd = (context as { agent?: { session?: { header?: { cwd?: unknown } } } } | undefined)?.agent?.session?.header?.cwd
-          const workspace = typeof cwd === 'string' ? cwd : null
-          assembly.tools = assembly.tools.filter((tool) => {
-            const name = String(tool?.name ?? '')
-            if (!name.startsWith('mcp__')) return true
-            const server = serverOfMcp(name)
-            // 畸形工具名保守保留，不误伤
-            if (server === null) return true
-            const owner = projectOwners.get(server)
-            // 非项目 MCP：交给 autoManage 过滤器
-            if (owner === undefined) return true
-            // 项目 MCP：仅本项目（活动工作空间）会话可见；无会话上下文时隐藏
-            // Windows 路径大小写不敏感（c:\ 与 C:\ 视为同一工作区）
-            return workspace !== null && strEquals(workspace, owner, 'ignorecase')
-          })
-        }
-        return next()
-      },
-    )
-    return off
-  }, 'mcp-skill-panel: project mcp visibility')
+  return installAssembleFilter(ctx, 'mcp-skill-panel: project mcp visibility', (assembly, workspace) => {
+    // 快速通道：无任何项目 MCP 行时零开销放行（默认场景）
+    if (projectOwners.size === 0) return
+    assembly.tools = assembly.tools.filter((tool) => {
+      const name = String(tool?.name ?? '')
+      if (!name.startsWith('mcp__')) return true
+      const server = serverOfMcp(name)
+      // 畸形工具名保守保留，不误伤
+      if (server === null) return true
+      const owner = projectOwners.get(server)
+      // 非项目 MCP：交给 autoManage 过滤器
+      if (owner === undefined) return true
+      // 项目 MCP：仅本项目（活动工作空间）会话可见；无会话上下文时隐藏
+      // Windows 路径大小写不敏感（c:\ 与 C:\ 视为同一工作区）
+      return workspace !== undefined && strEquals(workspace, owner, 'ignorecase')
+    })
+  })
 }
 
 /** 安装项目 MCP 运行时：会话挂载 + 常开过滤。返回整体释放函数。 */
