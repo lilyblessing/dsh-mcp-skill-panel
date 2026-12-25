@@ -65,9 +65,10 @@ function fallbackServerName(rowId: string): string {
  */
 export function parsePresetMcpText(text: string): Map<string, PresetMcpParsed> {
   const out = new Map<string, PresetMcpParsed>()
-  const blocks = String(text ?? '').split(/(?=^- id:\s*)/m)
+  // E-obs3：行首允许 `-  id:`（双空格）与整块缩进；id 后允许行尾注释。
+  const blocks = String(text ?? '').split(/(?=^\s*-\s+id:\s*)/m)
   for (const block of blocks) {
-    const idMatch = /^-\s*id:\s*"?([^"\s]+)"?\s*$/m.exec(block)
+    const idMatch = /^\s*-\s+id:\s*"?([^"#\s]+)"?\s*(?:#.*)?$/m.exec(block)
     if (!idMatch) continue
     const rowId = idMatch[1]
     if (!rowId.startsWith('mcp-')) continue
@@ -371,10 +372,13 @@ function parseYamlStringMap(block: string, key: string): Record<string, string> 
     // 剥行尾注释（引号/反引号模板内的 # 保留）：找不在引号内的第一个 #（前有空白）
     const value = stripTrailingComment(rawValue)
     if (value === '') continue
-    // 嵌套结构（下一行更深缩进）暂不支持：跳过该键（env/headers 均为扁平）
-    const next = lines[i + 1]
-    const nextIndent = next !== undefined && !/^\s*$/.test(next) ? (next.match(/^\s*/)?.[0].length ?? 0) : 0
-    if (next !== undefined && !/^\s*$/.test(next) && nextIndent > indent && !/^\s*-\s+/.test(next)) continue
+    // 嵌套结构（下一个内容行更深缩进）暂不支持：跳过该键（env/headers 均为扁平）。
+    // E-obs3：空白/注释行不再让嵌套检测误判为「下一行无更深缩进」而把嵌套键当扁平值收下。
+    let j = i + 1
+    while (j < lines.length && (/^\s*$/.test(lines[j]) || /^\s*#/.test(lines[j]))) j += 1
+    const next = lines[j]
+    const nextIndent = next !== undefined ? (next.match(/^\s*/)?.[0].length ?? 0) : 0
+    if (next !== undefined && nextIndent > indent && !/^\s*-\s+/.test(next)) continue
     // 值原串保留（引号/`!!js` 均不动，上层 processScalar 统一处理）
     out[kv[1]] = value
   }

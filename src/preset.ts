@@ -29,7 +29,8 @@ const ROW_START = /^-\s*id:/
 
 /** 定位 `- id: <rowId>` 行块 [idx, end)；找不到返回 undefined。 */
 function locateRow(lines: string[], rowId: string): { idx: number; end: number } | undefined {
-  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*$`)
+  // E-obs2：id 后可带行尾注释（`- id: mcp-a # note`）；此前只允许空白导致整行定位失败/抛错。
+  const rowRe = new RegExp(`^-\\s*id:\\s*${escapeRegExp(rowId)}\\s*(?:#.*)?$`)
   const idx = lines.findIndex((line) => rowRe.test(line))
   if (idx < 0) return undefined
   let end = idx + 1
@@ -246,6 +247,18 @@ export function setRowConfigKeys(
       const span = keyValueSpan(at, blockEnd, keyIndent)
       lines.splice(at, span, line)
       end += 1 - span
+      // E-obs2：同键重复出现时旧实现只改首个，残留的同名旧值副本会继续生效/造成重复键；
+      // 逐个清掉后续同缩进同名键（连值区间），只保留刚写入的这一份。
+      let searchFrom = at + 1
+      for (;;) {
+        const endNow = configBlockEnd(configAt, end)
+        const dup = findKey(key, searchFrom - 1, endNow, keyIndent)
+        if (dup < 0) break
+        const dupSpan = keyValueSpan(dup, endNow, keyIndent)
+        lines.splice(dup, dupSpan)
+        end -= dupSpan
+        searchFrom = dup
+      }
     } else {
       lines.splice(blockEnd, 0, line)
       end += 1
@@ -318,6 +331,14 @@ function isJsExprObject(value: unknown): value is { __jsExpr: string } {
 }
 
 /**
+ * flow 映射的键：仅纯标识符形态裸写；含空格/冒号等需引号的键用单引号（E-obs4：
+ * 旧实现裸写 `{ a b: 1, x:y: 2 }` 产出歧义/非法 YAML）。常见 env 键（MIMO_API_KEY）字节不变。
+ */
+function yamlFlowKey(key: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) ? key : `'${key.replace(/'/g, "''")}'`
+}
+
+/**
  * 0.6.0：把配置值序列化成**单行 YAML**（写入预设文件用）。
  *
  * 保守策略：只在确认安全时才裸写，其余一律单引号包裹（YAML 单引号里 `'` 需写成 `''`）。
@@ -334,7 +355,7 @@ export function configValueToYaml(value: unknown): string {
     return `[${items.join(', ')}]`
   }
   if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).map(([k, v]) => `${k}: ${configValueToYaml(v)}`)
+    const entries = Object.entries(value as Record<string, unknown>).map(([k, v]) => `${yamlFlowKey(k)}: ${configValueToYaml(v)}`)
     return `{ ${entries.join(', ')} }`
   }
   const s = String(value ?? '')

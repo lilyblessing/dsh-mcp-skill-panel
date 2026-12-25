@@ -893,6 +893,42 @@ check('findPresetRowByServerName 经构建产物导出（index 转出）', () =>
   assert.equal(typeof index.findPresetRowByServerName, 'function')
 })
 
+check('parsePresetMcpText：容忍双空格 / 行尾注释 / 整块缩进的 id 行（E-obs3）', () => {
+  const text = [
+    '-  id: mcp-a',
+    '  serverName: a',
+    '  command: run-a',
+    '- id: mcp-b # note',
+    '  serverName: b',
+    '  command: run-b',
+    '  - id: mcp-c',
+    '    serverName: c',
+    '    command: run-c',
+    '',
+  ].join('\n')
+  const parsed = index.parsePresetMcpText(text)
+  assert.deepEqual([...parsed.keys()], ['mcp-a', 'mcp-b', 'mcp-c'])
+  assert.equal(parsed.get('mcp-a').command, 'run-a')
+  assert.equal(parsed.get('mcp-b').command, 'run-b')
+  assert.equal(parsed.get('mcp-c').command, 'run-c')
+})
+
+check('parsePresetMcpText：env 嵌套值检测跨空行/注释（E-obs3）', () => {
+  const row = index.parsePresetMcpText([
+    '- id: mcp-env3',
+    '  env:',
+    '    A: value-a',
+    '',
+    '    # comment',
+    '    B: value-b',
+    '      child: nested',
+    '    C: value-c',
+  ].join('\n')).get('mcp-env3')
+  assert.equal(row.env.A, 'value-a')
+  assert.equal(row.env.B, undefined, '下一内容行更深缩进 → 嵌套值跳过')
+  assert.equal(row.env.C, 'value-c')
+})
+
 // ── P1 直读：parsePresetMcpText 全键抓取（command/args/env/cwd/url/headers/failOnStartupError） ──
 // BLOCK-1 回归：flow 单行 args（实块 6 行 stdio 形态）必须解析，弃测即漏保真断裂
 check('parsePresetMcpText：P1 直读 flow 单行 args（calcmcp 实块形态）', () => {

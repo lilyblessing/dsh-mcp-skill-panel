@@ -272,6 +272,27 @@ check('⑭d 4 空格子键且无标记：setRowFlag(true) 插在 4 空格处', s
   '',
 ].join('\n'))
 
+// ⑮ E-obs2/E-obs4：重复键清理 / flow 键引号 / 带注释 id 行定位
+const dupCfg = [
+  '- id: mcp-dup',
+  '  config:',
+  '    url: http://old-1',
+  '    serverName: d',
+  '    url: http://old-2',
+  '',
+].join('\n')
+check('⑮a 覆盖重复 url 键只留新值一份', setRowConfigKeys(dupCfg, 'mcp-dup', { url: 'http://new' }), [
+  '- id: mcp-dup',
+  '  config:',
+  '    url: http://new',
+  '    serverName: d',
+  '',
+].join('\n'))
+check('⑮b flow 对象键：含空格/冒号加引号，标识符键裸写', configValueToYaml({ 'a b': 1, 'x:y': 2, MIMO_API_KEY: 'k' }), "{ 'a b': 1, 'x:y': 2, MIMO_API_KEY: k }")
+const noteRow = ['- id: mcp-note # note', '  disabled: false', ''].join('\n')
+check('⑮c id 行尾注释可定位：rowDisabledState 读 false', rowDisabledState(noteRow, 'mcp-note'), false)
+check('⑮d setRowFlag(false) 删除带注释 id 行的行级标记', setRowFlag(noteRow, 'mcp-note', 'disabled', false), '- id: mcp-note # note\n')
+
 if (failed > 0) {
   console.error(`\nrowconfig selftest FAILED: ${failed} check(s)`)
   process.exit(1)
