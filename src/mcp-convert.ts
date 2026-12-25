@@ -52,7 +52,7 @@ export interface McpRowConfig {
 }
 
 /** 解析结果：合法 server + 逐条错误 + 非致命警告（如非字符串值被强制转换）。 */
-export interface ParseResult {
+interface ParseResult {
   servers: McpServers
   errors: string[]
   warnings: string[]

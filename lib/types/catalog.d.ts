@@ -54,7 +54,7 @@ export declare function searchCatalog(catalog: Catalog, query: string, limit?: n
  * 只是能力表还没采过（用户关掉且从未运行过的行）。调用方据此区分三态并给出
  * 不同的 hint，而不是一律回 `found:false`（那正是 P1 实验失败的现场）。
  */
-export interface ServerListing {
+interface ServerListing {
     /** 已安装且有快照 */
     found: boolean;
     /** 该 server 有快照（tools 数组可能为空） */
@@ -72,3 +72,4 @@ export declare function listServer(catalog: Catalog, server: string, offset?: nu
 export declare function loadCatalog(dir: string): Promise<Catalog>;
 /** 原子写回 catalog（tmp + rename，0600）。调用方负责 mkdir。 */
 export declare function saveCatalog(dir: string, catalog: Catalog): Promise<void>;
+export {};

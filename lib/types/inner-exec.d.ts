@@ -41,7 +41,7 @@ export interface InnerStage {
     result?: unknown;
 }
 /** `ToolExecutionPipeline` 的最小结构面（只用三段式方法）。 */
-export interface InnerPipeline {
+interface InnerPipeline {
     prepare(input: unknown): Promise<InnerStage>;
     dispatch(exec: unknown): Promise<InnerStage>;
     complete(exec: unknown, outcome: InnerStage): Promise<unknown>;
@@ -54,7 +54,7 @@ export declare function resetInnerPipelineCache(): void;
  * 结果缓存（成功/失败都缓存）：调用发生在工具执行热路径上，避免每次 MCP 调用都试一次 import。
  */
 export declare function loadInnerPipeline(): Promise<InnerPipelineCtor | undefined>;
-export interface DispatchInnerOptions {
+interface DispatchInnerOptions {
     /** 显式注入构造器（selftest）；传 null 强制走回退分支。默认惰性加载。 */
     ctor?: InnerPipelineCtor | null;
 }
@@ -76,3 +76,4 @@ export declare function dispatchInner(ctx: unknown, fallback: InnerExecFallback 
  * 忽略 input.agent / input.parent（D 路径不传）；只取 callId/name/arguments/signal。
  */
 export declare function dispatchInnerDirect(_ctx: unknown, fallback: InnerExecFallback | undefined, input: InnerExecInput): Promise<unknown>;
+export {};

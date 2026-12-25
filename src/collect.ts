@@ -37,7 +37,7 @@ export const SKILL_TOGGLE_POLL_MS = 80
 export const confirmedSkills = new Map<string, { modelInvocable: boolean; at: number }>()
 
 /** Skill 行视图（host 内部使用；对外形状见 shared-types 的 SkillRow）。 */
-export interface SkillView extends SkillRow {
+interface SkillView extends SkillRow {
   path?: string
 }
 

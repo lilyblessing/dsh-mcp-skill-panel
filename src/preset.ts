@@ -322,13 +322,6 @@ export function configValueToYaml(value: unknown): string {
   return `'${s.replace(/'/g, "''")}'`
 }
 
-/** 把一组配置键/值转成 setRowConfigKeys 需要的「已序列化标量」形态。 */
-export function configSetToYaml(set: Record<string, unknown>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(set)) out[k] = configValueToYaml(v)
-  return out
-}
-
 /** 把配置对象转成用于"是否已物化"比对的稳定文本（键排序，避免顺序抖动导致重复写）。 */
 export function configKeysToYamlText(config: Record<string, unknown>): string {
   const keys = Object.keys(config).sort()

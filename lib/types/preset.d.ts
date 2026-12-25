@@ -51,8 +51,6 @@ export declare const EDITABLE_CONFIG_KEYS: readonly ["transport", "command", "ar
  * 保住文件原有写法，改配置不会把用户的表达式写成另一种方言。
  */
 export declare function configValueToYaml(value: unknown): string;
-/** 把一组配置键/值转成 setRowConfigKeys 需要的「已序列化标量」形态。 */
-export declare function configSetToYaml(set: Record<string, unknown>): Record<string, string>;
 /** 把配置对象转成用于"是否已物化"比对的稳定文本（键排序，避免顺序抖动导致重复写）。 */
 export declare function configKeysToYamlText(config: Record<string, unknown>): string;
 /** SKILL.md frontmatter 的 disable-model-invocation 键注入/移除（kebab-case 是唯一合法形式）。 */

@@ -45,7 +45,7 @@ export interface InnerStage {
 }
 
 /** `ToolExecutionPipeline` 的最小结构面（只用三段式方法）。 */
-export interface InnerPipeline {
+interface InnerPipeline {
   prepare(input: unknown): Promise<InnerStage>
   dispatch(exec: unknown): Promise<InnerStage>
   complete(exec: unknown, outcome: InnerStage): Promise<unknown>
@@ -85,7 +85,7 @@ export function loadInnerPipeline(): Promise<InnerPipelineCtor | undefined> {
   return pipelineCtorPromise
 }
 
-export interface DispatchInnerOptions {
+interface DispatchInnerOptions {
   /** 显式注入构造器（selftest）；传 null 强制走回退分支。默认惰性加载。 */
   ctor?: InnerPipelineCtor | null
 }

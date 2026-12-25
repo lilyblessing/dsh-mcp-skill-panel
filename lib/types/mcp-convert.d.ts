@@ -40,7 +40,7 @@ export interface McpRowConfig {
     config: Record<string, unknown>;
 }
 /** 解析结果：合法 server + 逐条错误 + 非致命警告（如非字符串值被强制转换）。 */
-export interface ParseResult {
+interface ParseResult {
     servers: McpServers;
     errors: string[];
     warnings: string[];
@@ -64,3 +64,4 @@ export declare function resolveServersEnv(servers: McpServers): McpServers;
 export declare function serversToRows(servers: McpServers, idPrefix?: string): McpRowConfig[];
 /** 生成全局 profile 可追加的 `- insert:` patch 块（dsh-mcp-client 行，!!js 环境插值）。 */
 export declare function serversToPatchYaml(servers: McpServers): string;
+export {};

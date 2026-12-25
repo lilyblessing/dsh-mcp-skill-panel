@@ -130,7 +130,7 @@ export function disposeGatewayStateSync(ctx: Context, state: GatewayState): void
   disposeGatewayState(ctx, state)
 }
 
-export interface GatewayDeps {
+interface GatewayDeps {
   ctx: Context
   /** 预留控制层依赖（当前 ensureOpenMounts 经 listPresetMcpRows 直读，未用；占位见 NIT-2）。 */
   control: McpControlCtx

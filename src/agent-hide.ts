@@ -59,18 +59,6 @@ function restrictAgent(agent: Agent, deny: string[]): { dispose: () => void; den
 }
 
 /**
- * 对单个真实 agent 施加隐藏；返回精确 disposer 与本次 deny 名单。
- * deny 为空时不调用 restrict（官方对空 filter 直接 throw），返回 no-op disposer。
- */
-export function applyAgentHide(
-  ctx: Context,
-  agent: Agent,
-  opts: AgentHideOptions,
-): { dispose: () => void; deny: string[] } {
-  return restrictAgent(agent, computeAgentDeny(ctx, opts, agent))
-}
-
-/**
  * 装进插件：为每个 live agent 对账 restrict。来源有两条，缺一不可：
  * - 启动时从 ctx.agents.list() **先 seed 既有 agents**（rc.5 重启后 resume 的旧会话
  *   早已存在，不会再发 agent/created；旧实现只等事件，导致恢复会话完全不隐藏）；
