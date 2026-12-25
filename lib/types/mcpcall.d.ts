@@ -257,7 +257,7 @@ export type GatewayCallState = ControllerState;
 export interface ReaperRound {
     at: number;
     keepAliveMs: number;
-    /** aiEnabled 里的候选（回收只对这一集合生效） */
+    /** 本轮实际遍历的候选（与 decisions 同一份 lastUsed 快照；回收只对这些 server 生效） */
     candidates: string[];
     decisions: Array<{
         server: string;
@@ -287,8 +287,6 @@ interface ControllerCounters {
     callResolvedEntry: number;
     callNoEntry: number;
     callPresetBranch: number;
-    wakeAdded: number;
-    wakeSkippedAlreadyEnabled: number;
     clearedByUser: number;
     reaped: number;
     reaperDroppedNoEntry: number;

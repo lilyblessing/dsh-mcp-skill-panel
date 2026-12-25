@@ -465,10 +465,9 @@ async function collectInventory(
   // 用户本来就开着的行：直接采（无需拉起，也不改归属）
   const wasDisabled = entry.disabled === true
   trace.wasDisabled = wasDisabled
-  const entryId = String(entry.id)
-  let aiOwned = false
   try {
-    aiOwned = await ensureEnabled(caches, state, serverName, entry)
+    // Phase1：ensureEnabled 恒返回 false（不临时启用/不登记 AI owner），只做 mountServer 与 lastUsed。
+    const aiOwned = await ensureEnabled(caches, state, serverName, entry)
     trace.wakeAdded = aiOwned
     mark('ensureEnabled')
   } catch (error) {
@@ -519,21 +518,7 @@ async function collectInventory(
     stop('collect:ERR', msgOf(error))
   } finally {
     mark('done')
-    const next = release(state, serverName)
-    // 采集完立刻放回用户设定（开着的不动；关着的回关并清 AI 归属）。
-    if (wasDisabled && aiOwned && next <= 0) {
-      try {
-        const cur = caches.resolveEntry(serverName)
-        if (cur && cur.id === entryId && !cur.disabled) await cur.update({ disabled: true })
-        await caches.clearAiOwner(entryId).catch(() => undefined)
-      } catch (error) {
-        ctx.logger.warn?.(`mcp-skill-panel: inventory fetch restore "${serverName}" failed: ${msgOf(error)}`)
-      } finally {
-        state.aiEnabled.delete(serverName)
-        state.refCounts.delete(serverName)
-        state.lastUsed.delete(serverName)
-      }
-    }
+    release(state, serverName)
   }
   return out
 }
@@ -768,17 +753,16 @@ async function callViaLoaderEntry(
   opts: GatewayCallOpts,
   entry: Entry,
 ): Promise<string> {
-  const entryId = entry.id
   const timeoutMs = opts.explicitTimeoutMs ?? control.serverTimeoutMs(serverName)
-  let aiOwned = false
+  // A-obs1：语义甲 Phase1 的 ensureEnabled 不再「临时启用」也不再登记 AI owner（恒返回 false），
+  // 失败回关的 restore/restoreGateway 分支随之不可达并已删除；此处只保留挂载/记 lastUsed 的调用。
   try {
-    aiOwned = await ensureEnabled(control, state, serverName, entry)
+    await ensureEnabled(control, state, serverName, entry)
   } catch (error) {
     throw new Error(`启用 MCP server "${serverName}" 失败：${msgOf(error)}`)
   }
   retain(state, serverName)
   state.lastUsed.set(serverName, Date.now())
-  let failed = false
   try {
     const views = collectToolViews(ctx, opts.agent)
     const view = await waitRegistered(ctx, name, views, timeoutMs, opts.signal)
@@ -788,7 +772,6 @@ async function callViaLoaderEntry(
     const result = await dispatchToView(ctx, execTools, { name, args: normArgs, agent: opts.agent, signal: opts.signal, origin: opts.origin })
     state.lastUsed.set(serverName, Date.now())
     if (result && result.isError) {
-      failed = true
       const failure = new Error(
         `MCP ${serverName}.${bareTool} 调用失败：${msgOf((result as { error?: unknown }).error ?? 'unknown error')}`,
       )
@@ -797,83 +780,11 @@ async function callViaLoaderEntry(
     }
     const text = contentText(result ? (result as { content?: unknown }).content : undefined)
     if (text.length === 0) {
-      failed = true
       throw new Error(`MCP ${serverName}.${bareTool} 无返回内容`)
     }
     return text
-  } catch (error) {
-    failed = true
-    throw error
   } finally {
-    const next = release(state, serverName)
-    if (failed && aiOwned && next <= 0) void restoreGateway(control, ctx, state, serverName, entryId)
-  }
-}
-
-/**
- * gateway 分支的失败恢复（best-effort；失败即回关，不留半开）。
- * 0.5.9：同时清 `state.aiEnabled`/refCounts/lastUsed —— 否则回关后回收器下一轮
- * 仍把这个 server 当候选，`idleMs` 因 lastUsed 已被删而变成 `now-0` 的巨值，
- * 每轮白扫一次（无害但噪声）。调用方保证此时 refCount 已归零。
- */
-async function restoreGateway(
-  control: McpControlCtx,
-  ctx: Context,
-  state: GatewayCallState,
-  serverName: string,
-  entryId: string,
-): Promise<void> {
-  // 与 restore() 同构的竞态守卫：用户中途手动打开（markUserEnabled 清掉 aiEnabled）时，
-  // 该 server 已转交用户管理，失败的这次 AI 调用不得再回关它（否则会关掉用户刚开的行）。
-  // 引用计数等残留一并清掉。
-  if (!state.aiEnabled.has(serverName)) {
-    state.refCounts.delete(serverName)
-    state.lastUsed.delete(serverName)
-    return
-  }
-  try {
-    const entry = control.resolveEntry(serverName)
-    if (entry && entry.id === entryId && !entry.disabled) {
-      await entry.update({ disabled: true })
-    }
-    await control.clearAiOwner(entryId).catch(() => undefined)
-  } catch (error) {
-    ctx.logger.warn?.(`mcp-skill-panel: gateway restore disabled for "${serverName}" failed: ${msgOf(error)}`)
-  } finally {
-    state.aiEnabled.delete(serverName)
-    state.refCounts.delete(serverName)
-    state.lastUsed.delete(serverName)
-  }
-}
-
-/** 失败 / 无并发时恢复原状态：禁用并清 AI owner。 */
-async function restore(
-  control: McpControlCtx,
-  ctx: Context,
-  state: ControllerState,
-  serverName: string,
-  entryId: string,
-): Promise<void> {
-  // 用户中途手动打开（markUserEnabled）会清除 AI 标记 → 该 server 已转交用户管理，
-  // 本次调用不再拥有它，绝不能恢复 disabled（否则关闭用户手动打开的 server，违反
-  // 「用户启停不被模型干预」承诺）。引用计数等残留一并清掉。
-  if (!state.aiEnabled.has(serverName)) {
-    state.refCounts.delete(serverName)
-    state.lastUsed.delete(serverName)
-    return
-  }
-  try {
-    const entry = control.resolveEntry(serverName)
-    if (entry && entry.id === entryId && !entry.disabled) {
-      await entry.update({ disabled: true })
-    }
-    await control.clearAiOwner(entryId)
-  } catch (error) {
-    ctx.logger.warn?.(`mcp-skill-panel: restore disabled for "${serverName}" failed: ${msgOf(error)}`)
-  } finally {
-    state.aiEnabled.delete(serverName)
-    state.lastUsed.delete(serverName)
-    state.refCounts.delete(serverName)
+    release(state, serverName)
   }
 }
 
@@ -883,7 +794,7 @@ async function restore(
 export interface ReaperRound {
   at: number
   keepAliveMs: number
-  /** aiEnabled 里的候选（回收只对这一集合生效） */
+  /** 本轮实际遍历的候选（与 decisions 同一份 lastUsed 快照；回收只对这些 server 生效） */
   candidates: string[]
   decisions: Array<{ server: string; refCount: number; idleMs: number; action: string }>
 }
@@ -912,8 +823,6 @@ interface ControllerCounters {
   callResolvedEntry: number
   callNoEntry: number
   callPresetBranch: number
-  wakeAdded: number
-  wakeSkippedAlreadyEnabled: number
   clearedByUser: number
   reaped: number
   reaperDroppedNoEntry: number
@@ -930,8 +839,6 @@ function counters(): ControllerCounters {
       callResolvedEntry: 0,
       callNoEntry: 0,
       callPresetBranch: 0,
-      wakeAdded: 0,
-      wakeSkippedAlreadyEnabled: 0,
       clearedByUser: 0,
       reaped: 0,
       reaperDroppedNoEntry: 0,
@@ -961,7 +868,10 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
     const now = Date.now()
     const keepAliveMs = control.keepAliveMs
     const decisions: ReaperRound['decisions'] = []
-    for (const server of [...state.lastUsed.keys()]) {
+    // A-obs1：本轮实际候选 = 回收器真正遍历的 lastUsed 账（语义甲 Phase1 不登记 aiEnabled，
+    // 旧诊断读 aiEnabled 恒空，与 decisions 自相矛盾）。先快照，异步回收不会改本轮列表。
+    const candidates = [...state.lastUsed.keys()]
+    for (const server of candidates) {
       const refCount = state.refCounts.get(server) ?? 0
       const last = state.lastUsed.get(server) ?? 0
       if (refCount > 0) {
@@ -1005,7 +915,7 @@ function startIdleReaper(control: McpControlCtx, ctx: Context, state: Controller
         }
       })()
     }
-    reaperDiag = { ...reaperDiag, rounds: reaperDiag.rounds + 1, lastRound: { at: now, keepAliveMs, candidates: [...state.aiEnabled], decisions } }
+    reaperDiag = { ...reaperDiag, rounds: reaperDiag.rounds + 1, lastRound: { at: now, keepAliveMs, candidates, decisions } }
   }, REAPER_INTERVAL_MS)
 }
 
@@ -1050,6 +960,9 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
     },
 
     markUserEnabled(serverName): void {
+      if (state.aiEnabled.has(serverName) || state.refCounts.has(serverName) || state.lastUsed.has(serverName)) {
+        counters().clearedByUser += 1
+      }
       state.aiEnabled.delete(serverName)
       state.refCounts.delete(serverName)
       state.lastUsed.delete(serverName)
@@ -1085,6 +998,7 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
           ? await caches.resolvePresetRow(serverName, agent).catch(() => undefined)
           : undefined
         if (presetRow) {
+          counters().callPresetBranch += 1
           // running 快照仅作错误提示增强：enabled 但实例未 running 时工具大概率
           // 未注册，waitRegistered 会等满超时；提前在文案里点出 running 供排查
           // （启动竞态下 transient 未 running 仍走等待，不硬拒绝，见 WARN-1）。
@@ -1098,21 +1012,19 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
         }
         return `未知 MCP server：${serverName}（不在 loader 中）`
       }
-      const entryId = entry.id
       counters().callResolvedEntry += 1
       const presetTimeout = caches.presetTimeoutMs ? await caches.presetTimeoutMs(serverName).catch(() => undefined) : undefined
       const timeoutMs = explicitTimeoutMs ?? presetTimeout ?? caches.serverTimeoutMs(serverName)
 
-      let aiOwned = false
       try {
-        aiOwned = await ensureEnabled(caches, state, serverName, entry)
+        // Phase1：ensureEnabled 恒返回 false（不登记 AI owner），只做 mountServer 与 lastUsed。
+        await ensureEnabled(caches, state, serverName, entry)
       } catch (error) {
         return `启用 MCP server "${serverName}" 失败：${msgOf(error)}`
       }
       retain(state, serverName)
       state.lastUsed.set(serverName, Date.now())
 
-      let failed = false
       try {
         // 2026-08-24：多视图轮询（agent 作用域/全局 + 宿主作用域/全局），
         // 命中视图负责执行；未见任何视图注册时保持原有超时语义。
@@ -1124,18 +1036,14 @@ export function createMcpCallController(ctx: Context, caches: McpControlCtx): Mc
         const result = await dispatchToView(ctx, execTools, { name, args, agent, signal, origin })
         state.lastUsed.set(serverName, Date.now())
         if (result && result.isError) {
-          failed = true
           return `MCP ${serverName}.${bareTool} 调用失败：${msgOf((result as { error?: unknown }).error ?? 'unknown error')}`
         }
         const text = contentText(result ? (result as { content?: unknown }).content : undefined)
         return text.length > 0 ? text : `MCP ${serverName}.${bareTool} 无返回内容`
       } catch (error) {
-        failed = true
         return `MCP ${serverName}.${bareTool} 调用异常：${msgOf(error)}（提示：tool 参数应传该 server 上的裸名；server/tool 是否存在可先 ${MCP_SEARCH_TOOL} 确认）`
       } finally {
-        const next = release(state, serverName)
-        // 本次 AI 启用的，失败且无并发 → 恢复原状态
-        if (failed && aiOwned && next <= 0) void restore(caches, ctx, state, serverName, entryId)
+        release(state, serverName)
       }
     },
 
