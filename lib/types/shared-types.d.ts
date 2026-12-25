@@ -6,6 +6,7 @@
  * （v0.4.2 加 modelVisible/autoManage 时曾需要两边同步改）。
  * 纯类型文件：type-only import 不产生任何打包产物。
  */
+import type { ActiveRouteView } from './model-route';
 export type McpStatus = 'active' | 'disabled' | 'idle' | 'failed';
 /** 工具 schema 的最小通用形状（tools.getAll / catalog 兜底 / collect 缓存共用）。 */
 export interface ToolSchema {
@@ -175,12 +176,7 @@ export interface McpView {
      * 卡片同时显示 `sessionId`，便于人工交叉核对归属。
      * source='no-route' = 本次解析不出模型（诊断装配/服务缺失），已保守回退总开关。
      */
-    autoManageActive: {
-        on: boolean;
-        source: 'model' | 'provider' | 'master' | 'no-route';
-        provider: string | null;
-        model: string | null;
-    };
+    autoManageActive: ActiveRouteView;
     errors: string[];
 }
 export interface SkillRow {
