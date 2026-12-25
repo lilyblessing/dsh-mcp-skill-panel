@@ -567,6 +567,18 @@ await checkAsync('setToolDisabled：未注册 owner 的 server 视为全局（�
   assert.ok(!index.isToolDisabled('mcp__projsrv__x'))
 })
 
+await checkAsync('setToolDisabled：拒绝裸名/跨 server/空工具名，不污染内存表；合法全名仍可写', async () => {
+  await index.loadDisabledTools()
+  for (const bad of ['foo', 'mcp__other__x', 'mcp__globalsrv__', 'globalsrv__x', 'mcp__globalsrv']) {
+    await assert.rejects(() => index.setToolDisabled('globalsrv', bad, true, false), /full tool name/)
+  }
+  assert.equal(index.disabledToolsOf('globalsrv').size, 0)
+  await index.setToolDisabled('globalsrv', 'mcp__globalsrv__ok', true, false)
+  assert.ok(index.isToolDisabled('mcp__globalsrv__ok'))
+  await index.setToolDisabled('globalsrv', 'mcp__globalsrv__ok', false, false)
+  assert.equal(index.disabledToolsOf('globalsrv').size, 0)
+})
+
 // ── 工具级批量禁用（setToolsDisabledBulk：一次读-改-写，与单点同表同源） ─────────
 // persist=false 只动内存：用例不碰 ~/.dsh/dsh-mcp-skill-panel/state.json
 await checkAsync('setToolsDisabledBulk：一次禁用整组，再整组启用（persist=false 只动内存）', async () => {

@@ -88,6 +88,12 @@ export function isToolDisabled(fullName: string, workspace?: string): boolean {
  * `persist: false`（selftest）只改内存，不动磁盘。
  */
 export async function setToolDisabled(serverName: string, fullName: string, disabled: boolean, persist = true): Promise<void> {
+  const prefix = `mcp__${serverName}__`
+  // D-obs4：与批量入口同口径，只接受本 server 的注册工具全名。旧实现不校验：裸名/跨 server
+  // 的垃圾名会写进内存表与 state.json 并返回成功，但装配过滤永不命中（接口契约不一致）。
+  if (!fullName.startsWith(prefix) || fullName.length === prefix.length) {
+    throw new Error(`toolName must be a full tool name for server "${serverName}" (expected prefix ${prefix})`)
+  }
   const owner = projectServerOwner(serverName)
   applyDisabledInMemory(owner, serverName, [fullName], disabled)
   if (persist) await persistDisabled(owner, serverName, [fullName], disabled)
